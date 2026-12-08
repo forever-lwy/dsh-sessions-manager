@@ -668,6 +668,23 @@ try {
             check('route /move (real registry): events preserved byte-identically', movedReread.events.length === 3, movedReread.events.length)
             check('route /move (real registry): registry sessionPaths redirected',
               c.workspaceRegistry.sessionPaths.get(sidA) === wsB, c.workspaceRegistry.sessionPaths.get(sidA))
+            check('route /move (real registry): sibling sessionPaths entry stays untouched',
+              c.workspaceRegistry.sessionPaths.get(sidB) === wsA, c.workspaceRegistry.sessionPaths.get(sidB))
+
+            // 脱组会话归属口径与同路径在线重新认领（real WorkspaceRegistry + WorkspaceEntity）：
+            const entA = c.workspaceRegistry.list().find((ent) => ent.path === wsA)
+            await entA.detachSession(sidB)
+            const detachedList = await callDom('/archived-sessions/sessions', {})
+            const detachedItem = (detachedList.body.items || []).find((it) => it.sessionId === sidB)
+            check('route /sessions (real registry): detached session marked workspaceUnassigned',
+              !!detachedItem && detachedItem.workspaceUnassigned === true && detachedItem.workspaceTitle === null, detachedItem)
+            const reclaimed = await callDom('/archived-sessions/move', { sessionId: sidB, targetPath: wsA })
+            check('route /move (real registry): same-path detached session reclaimed online',
+              reclaimed.status === 200 && reclaimed.body.moved === true && entA.sessionIds.includes(sidB), reclaimed.body)
+            const reclaimedList = await callDom('/archived-sessions/sessions', {})
+            const reclaimedItem = (reclaimedList.body.items || []).find((it) => it.sessionId === sidB)
+            check('route /sessions (real registry): reclaimed session attributes back to workspace',
+              !!reclaimedItem && !reclaimedItem.workspaceUnassigned && reclaimedItem.workspaceTitle === entA.title, reclaimedItem)
           } catch (e) {
             smokeError = e
           } finally {

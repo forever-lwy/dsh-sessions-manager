@@ -1,7 +1,7 @@
 {
   "name": "@forever-lwy/dsh-sessions-manager",
   "description": "（forever-lwy fork：共享侧栏观察器、即时会话同步）DSH 会话管理：回收站、跨工作区移动、血缘、空白清理；同步上游 3.8.1 的原生菜单、冷标题缓存与工作区筛选。",
-  "version": "3.8.101",
+  "version": "3.8.102",
   "type": "module",
   "main": "lib/index.js",
   "exports": {

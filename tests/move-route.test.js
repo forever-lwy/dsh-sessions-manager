@@ -133,7 +133,12 @@ before(async () => {
   sessionPaths.set(sid, oldCwd)
   sessionPaths.set(sid2, oldCwd)
 
-  ctxRefs = { oldEntity, newEntity, headers, sessionPaths, reindexed: [], sp }
+  ctxRefs = { oldEntity, newEntity, headers, sessionPaths, replaceCalls: 0, openReads: 0, sp }
+  const origOpenForCount = sp.open.bind(sp)
+  sp.open = async (id, access) => {
+    if (access === 'read') ctxRefs.openReads++
+    return origOpenForCount(id, access)
+  }
   const ctx = {
     workspaceRegistry: {
       list: () => [oldEntity, newEntity],
@@ -142,8 +147,8 @@ before(async () => {
       create: async (path) => (path === oldCwd ? oldEntity : newEntity),
       headers,
       sessionPaths,
-      replaceHeaderIndex: async (entries) => { ctxRefs.reindexed = entries },
-      rebuildEntities() {},
+      replaceHeaderIndex: async () => { ctxRefs.replaceCalls++ },
+      rebuildEntities() { ctxRefs.replaceCalls++ },
     },
     sessionPersistence: sp,
     sessionQuery: {
@@ -168,21 +173,60 @@ async function call(path, body = {}) {
   return { status, body: JSON.parse(text) }
 }
 
-test('handle-era move route completes end-to-end: replay, membership, reindex', async () => {
+test('handle-era move route completes end-to-end without replaceHeaderIndex clearing sibling paths', async () => {
+  // 放入一条无日志参与的旁路兄弟会话，验证单条移动绝不调用 replaceHeaderIndex 清空全表索引。
+  ctxRefs.sessionPaths.set('sibling-untouched', oldCwd)
   const { status, body } = await call('/archived-sessions/move', { sessionId: 'mv-1', targetPath: join(root, 'ws-new') })
   assert.equal(status, 200, `move route must succeed, got ${status}: ${body.error}`)
   assert.equal(body.moved, true)
   // 日志已迁移：新工作区目录在位，旧目录消失。
   assert.equal(existsSync(join(root, 'ws-new')), true)
-  // 工作区成员迁移 + 内存索引重定向。
+  // 工作区成员迁移 + 单条内存索引重定向，且从未调用高危的 replaceHeaderIndex / rebuildEntities。
   assert.ok(ctxRefs.newEntity.sessionIds.includes('mv-1'), 'session must join the target workspace')
   assert.ok(!ctxRefs.oldEntity.sessionIds.includes('mv-1'), 'session must leave the old workspace')
   assert.equal(ctxRefs.headers.get('mv-1').cwd, newCwd)
   assert.equal(ctxRefs.sessionPaths.get('mv-1'), newCwd)
-  // reindex 拿到的是移动后的官方 headers（cwd 已更新）。
-  const reheader = (ctxRefs.reindexed || []).find((h) => h && h.id === 'mv-1')
-  assert.ok(reheader, 'reindex must receive the moved header')
-  assert.equal(reheader.cwd, newCwd)
+  assert.equal(ctxRefs.sessionPaths.get('sibling-untouched'), oldCwd, 'sibling sessionPaths entry must remain intact')
+  assert.equal(ctxRefs.replaceCalls, 0, 'move must never invoke replaceHeaderIndex/rebuildEntities at runtime')
+})
+
+test('same-path detached session is surfaced as workspaceUnassigned and reclaimed online without log decode', async () => {
+  // 模拟脱组现场：mv-1 的物理日志与 cwd 都在 ws-new，但 ID 从 newEntity.sessionIds 中脱落。
+  await ctxRefs.newEntity.detachSession('mv-1')
+  ctxRefs.sessionPaths.delete('mv-1')
+  assert.equal(ctxRefs.newEntity.sessionIds.includes('mv-1'), false)
+
+  // 1) 列表必须诚实标注 workspaceUnassigned=true 且 workspaceTitle=null（与侧边栏「未分组」对齐）。
+  const beforeList = await call('/archived-sessions/sessions', {})
+  assert.equal(beforeList.status, 200)
+  const itemBefore = beforeList.body.items.find((x) => x.sessionId === 'mv-1')
+  assert.ok(itemBefore, 'mv-1 must appear in session list')
+  assert.equal(itemBefore.workspaceUnassigned, true)
+  assert.equal(itemBefore.workspaceTitle, null)
+  assert.equal(itemBefore.workspaceCandidateTitle, newCwd)
+  assert.equal(itemBefore.workspaceGone, false)
+
+  // 2) 即使该未分组会话当前正处于打开/活跃状态，同路径重新认领不触碰日志文件与写锁，仍可在线一键归位且零事件解码。
+  await call('/archived-sessions/active-session', { clientId: 'reclaim-tab', sessionId: 'mv-1' })
+  const readsBefore = ctxRefs.openReads
+  try {
+    const reclaimed = await call('/archived-sessions/move', { sessionId: 'mv-1', targetPath: join(root, 'ws-new') })
+    assert.equal(reclaimed.status, 200)
+    assert.equal(reclaimed.body.moved, true)
+    assert.equal(reclaimed.body.already, undefined)
+    assert.equal(ctxRefs.openReads, readsBefore, 'same-path reclaim must use stat header without decoding event frames')
+    assert.ok(ctxRefs.newEntity.sessionIds.includes('mv-1'), 'mv-1 must be re-attached to target sessionIds')
+    assert.equal(ctxRefs.sessionPaths.get('mv-1'), newCwd)
+    assert.equal(ctxRefs.replaceCalls, 0)
+  } finally {
+    await call('/archived-sessions/active-session', { clientId: 'reclaim-tab', sessionId: null })
+  }
+
+  // 3) 认领后列表恢复为已归组状态。
+  const afterList = await call('/archived-sessions/sessions', {})
+  const itemAfter = afterList.body.items.find((x) => x.sessionId === 'mv-1')
+  assert.equal(itemAfter.workspaceUnassigned, undefined)
+  assert.equal(itemAfter.workspaceTitle, newCwd)
 })
 
 test('move refuses the currently active session with 409', async () => {

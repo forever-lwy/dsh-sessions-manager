@@ -41,8 +41,7 @@ export function detectCapabilities({ persistence, workspaceRegistry }) {
     || (persistence && typeof persistence.stat === 'function'))
   const readOk = legacyRead || handleApi
   const workspaceInternals = !!(workspaceRegistry
-    && workspaceRegistry.headers && workspaceRegistry.sessionPaths
-    && typeof workspaceRegistry.replaceHeaderIndex === 'function')
+    && workspaceRegistry.headers && workspaceRegistry.sessionPaths)
 
   const matrix = {
     readInspection: action(readOk, '当前 DSH 未提供可识别的会话读取接口'),

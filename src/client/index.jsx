@@ -1204,7 +1204,7 @@ function SessionPanel({ workspacesSvc }) {
       if (!needle) return true
       // v3.6.2 #6：占位标题的会话按「有效标题」（列表值 → 侧栏权威回落）匹配，
       // 预热补齐但面板未刷新时也能按关键词搜到。
-      return [effectiveTitleOf(item, dsmAuthoritativeTitles), item.sessionId, item.workspaceTitle, item.workspacePath].some((value) => String(value || '').toLocaleLowerCase().includes(needle))
+      return [effectiveTitleOf(item, dsmAuthoritativeTitles), item.sessionId, item.workspaceTitle, item.workspaceCandidateTitle, item.workspacePath].some((value) => String(value || '').toLocaleLowerCase().includes(needle))
     })
     return [...filtered].sort((a, b) => {
       if (sortBy === 'oldest') return Number(a.createdAt || 0) - Number(b.createdAt || 0)
@@ -1238,7 +1238,7 @@ function SessionPanel({ workspacesSvc }) {
     const needle = query.trim().toLocaleLowerCase()
     if (!needle) return null
     return new Set((sessions || [])
-      .filter((item) => [effectiveTitleOf(item, dsmAuthoritativeTitles), item.sessionId, item.workspaceTitle, item.workspacePath]
+      .filter((item) => [effectiveTitleOf(item, dsmAuthoritativeTitles), item.sessionId, item.workspaceTitle, item.workspaceCandidateTitle, item.workspacePath]
         .some((v) => String(v || '').toLocaleLowerCase().includes(needle)))
       .map((i) => String(i.sessionId)))
   }, [sessions, query])
@@ -1586,13 +1586,22 @@ function SessionPanel({ workspacesSvc }) {
           refresh()
           return
         }
-        showToast(`已把「${it.title || it.sessionId}」移到 ${r.workspaceTitle || targetPath}`)
+        const label = r.workspaceTitle || targetPath
+        showToast(r && r.already ? `「${it.title || it.sessionId}」已在 ${label}` : `已把「${it.title || it.sessionId}」移到 ${label}`)
         // 非致命提示（如源目录仍有旧代日志未自动清理）：错误样式 + 停留更久，
         // 让用户来得及读完再去决定怎么处理。
         if (Array.isArray(r.notes) && r.notes.length > 0) showToast(r.notes.join(' '), 'err')
-        // 移动只改 workspacePath/workspaceTitle：本地替换该行，不整表 refresh。
+        // 移动只改工作区归属字段：本地替换该行并清除未分组/已删标记，不整表 refresh。
         setSessions((s) => s && s.map((x) => (x.sessionId === it.sessionId
-          ? { ...x, workspacePath: r.workspacePath || targetPath, workspaceTitle: r.workspaceTitle || targetPath }
+          ? {
+              ...x,
+              workspacePath: r.workspacePath || targetPath,
+              workspaceTitle: r.workspaceTitle || targetPath,
+              workspaceGone: false,
+              hasWorkspace: true,
+              workspaceUnassigned: false,
+              workspaceCandidateTitle: undefined,
+            }
           : x)))
         setRetry(null)
       })
@@ -1722,6 +1731,17 @@ function SessionPanel({ workspacesSvc }) {
   const workspaceTag = (it) => {
     if (it.hasWorkspace && it.workspaceGone) {
       return <span className="archv-wtag archv-wgone" title={(it.workspacePath || '') + '（原工作区已删除）'}>工作区已删 · {pathName(it.workspacePath) || '?'}</span>
+    }
+    if (it.workspaceUnassigned) {
+      const hintName = it.workspaceCandidateTitle || pathName(it.workspacePath)
+      return (
+        <span
+          className="archv-wtag archv-wgone"
+          title={(it.workspacePath || '') + '（未归入工作区账本，侧边栏显示为未分组；可通过移动重新归入）'}
+        >
+          {hintName ? `未分组 · ${hintName}` : '未分组'}
+        </span>
+      )
     }
     const wName = it.workspaceTitle || pathName(it.workspacePath)
     if (wName) return <span className="archv-wtag" title={it.workspacePath || ''}>{wName}</span>
@@ -3161,7 +3181,9 @@ function installSidebarSessionMenuAug(ctx, hub) {
     ]).then(([ws, sess]) => {
       const items = ws.items || []
       const cur = (sess.items || []).find((x) => x.sessionId === info.id)
-      const curPath = cur ? cur.workspacePath : (info.cwd || null)
+      const curPath = cur
+        ? ((cur.workspaceUnassigned || cur.workspaceGone) ? null : cur.workspacePath)
+        : (info.cwd || null)
       if (!items.length) { sub.innerHTML = '<div class="dsm-sub-empty">（暂无可用工作区）</div>'; placeSub(); return }
       sub.innerHTML = ''
       items.forEach((w) => {
@@ -3258,7 +3280,7 @@ function installSidebarSessionMenuAug(ctx, hub) {
         ])
         const sessionPath = new Map()
         for (const item of (sess && sess.items) || []) {
-          if (item && item.sessionId != null && typeof item.workspacePath === 'string') {
+          if (item && item.sessionId != null && typeof item.workspacePath === 'string' && !item.workspaceUnassigned && !item.workspaceGone) {
             sessionPath.set(String(item.sessionId), item.workspacePath)
           }
         }
@@ -4531,7 +4553,14 @@ function installSidebarWorkspaceDrag(hub) {
         toast(result.notes && result.notes.length ? result.notes.join(' ') : '会话正被 DSH 打开，已排队待移动；重启 DSH 后会自动完成（请先别打开它）。')
         return
       }
-      sessions.set(item.sessionId, { ...item, workspacePath: result.workspacePath || target.path, workspaceTitle: result.workspaceTitle || target.title })
+      sessions.set(item.sessionId, {
+        ...item,
+        workspacePath: result.workspacePath || target.path,
+        workspaceTitle: result.workspaceTitle || target.title,
+        workspaceGone: false,
+        hasWorkspace: true,
+        workspaceUnassigned: false,
+      })
       await dsmLoadTrashIds()
       toast(result && result.already
         ? `已在「${result.workspaceTitle || target.title}」`

@@ -1,5 +1,6 @@
-> **这是 [TOBYCAI/dsh-sessions-manager](https://github.com/TOBYCAI/dsh-sessions-manager) 的 fork**，包名为 `@forever-lwy/dsh-sessions-manager`，安装来源为 `github:forever-lwy/dsh-sessions-manager`（默认分支 `release` 存放预构建版本）。版本号为上游 `x.y.(patch×100+N)`，本版 3.8.101 基于上游 3.8.1。与上游的差异：
+> **这是 [TOBYCAI/dsh-sessions-manager](https://github.com/TOBYCAI/dsh-sessions-manager) 的 fork**，包名为 `@forever-lwy/dsh-sessions-manager`，安装来源为 `github:forever-lwy/dsh-sessions-manager`（默认分支 `release` 存放预构建版本）。版本号为上游 `x.y.(patch×100+N)`，本版 3.8.102 基于上游 3.8.1。与上游的差异：
 >
+> - 3.8.102 移除运行时高危的全量 `replaceHeaderIndex` 调用，改为单条同步会话索引，消除并发 `WorkspaceEntity.mutate()` 导致会话从 `workspace.json` 脱组的竞态；面板、筛选、拖拽与右键菜单的工作区归属统一对齐官方 `sessionIds` 显式账本，并支持同路径脱组会话免重启在线一键认领归位。
 > - 3.8.101 同步上游 3.8.1，包含原生菜单、投影缓存及工作区筛选；针对 DSH `0.2.2-rc.3` 构建并测试，保留会话回收站、移动和未读管理。
 > - 侧栏的四个整页 MutationObserver 合并为一个共享 DOM hub（`src/client/dom-hub.js`）。整页只观察节点增删，属性和文本只在会话树内观察，流式回复不再唤醒侧栏重绘。
 > - DSH 0.2.2 会话菜单优先通过官方 `contextMenus` 注册；旧宿主回退到共享 DOM hub 与菜单来源行识别。

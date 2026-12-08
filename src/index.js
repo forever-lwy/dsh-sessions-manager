@@ -335,21 +335,55 @@ export function apply(ctx) {
   }
 
   let wsByPath = {}
+  let wsBySession = new Map()
+
+  function refreshWorkspaceIndex() {
+    wsByPath = {}
+    wsBySession = new Map()
+    try {
+      for (const ent of w.list()) {
+        if (!ent) continue
+        if (typeof ent.path === 'string' && ent.path) wsByPath[ent.path] = ent
+        if (Array.isArray(ent.sessionIds)) {
+          for (const sid of ent.sessionIds) {
+            if (sid != null) wsBySession.set(String(sid), ent)
+          }
+        }
+      }
+    } catch (e) {
+      wsByPath = {}
+      wsBySession = new Map()
+    }
+  }
 
   // 把原始元数据渲染成列表项。缓存命中与解码两条路径共用，保证输出一致。
+  // 工作区归属以 DSH 官方显式成员账本（ent.sessionIds）为准，与侧边栏分组口径一致：
+  // 仅当会话的 cwd 命中已注册工作区、但 ID 不在任何工作区 sessionIds 中时，标记
+  // workspaceUnassigned=true（面板归入「未分组」，且允许一键移回原同路径工作区）。
   function buildItem(key, meta, usage, exposeUsage) {
+    const sid = String(key)
     const cwd = meta.cwd || null
-    const ws = cwd ? wsByPath[cwd] : undefined
+    const indexedCanon = (!cwd || wsByPath[cwd])
+      ? null
+      : (w && w.sessionPaths && typeof w.sessionPaths.get === 'function' ? w.sessionPaths.get(sid) : null)
+    const pathWs = (cwd && wsByPath[cwd]) || (indexedCanon && wsByPath[indexedCanon]) || undefined
+    const hasAccountList = !!(pathWs && Array.isArray(pathWs.sessionIds))
+    const assignedWs = wsBySession.get(sid) || (!hasAccountList ? pathWs : undefined)
+    const workspaceUnassigned = !!(cwd && pathWs && hasAccountList && !assignedWs)
+    const effectivePath = (assignedWs && assignedWs.path)
+      ? assignedWs.path
+      : (workspaceUnassigned && pathWs && pathWs.path ? pathWs.path : cwd)
     const title = meta.title || null
     const display = title ? (String(title).length > MAX_TITLE ? String(title).slice(0, MAX_TITLE) + '…' : String(title)) : null
     const base = {
       sessionId: key,
       title: display,
       createdAt: meta.createdAt || null,
-      workspacePath: cwd,
-      workspaceTitle: (ws && ws.title) ? ws.title : null,
-      workspaceGone: !!(cwd && !ws),
-      hasWorkspace: !!cwd,
+      workspacePath: effectivePath,
+      workspaceTitle: (assignedWs && assignedWs.title) ? assignedWs.title : null,
+      workspaceGone: !!(cwd && !assignedWs && !pathWs),
+      hasWorkspace: !!(effectivePath || assignedWs),
+      ...(workspaceUnassigned ? { workspaceUnassigned: true, workspaceCandidateTitle: pathWs.title || null } : {}),
     }
     // sizeBytes / updatedAt 只在需要的路由里带出（存储分析 / 自动归档 / 会话
     // 列表——3.7.0 起列表也要：分支组时间回退键读 updatedAt）。它们本就来自
@@ -1116,14 +1150,9 @@ export function apply(ctx) {
           throw error
         }
       }
-      try { for (const ent of w.list()) { if (ent.sessionIds.includes(sid)) { try { await ent.detachSession(sid) } catch (e) {} } } } catch (e) {}
-      try { if (w.sessionPaths && w.sessionPaths.delete) w.sessionPaths.delete(sid) } catch (e) {}
-      try { if (w.headers && w.headers.delete) w.headers.delete(sid) } catch (e) {}
+      try { for (const ent of w.list()) { try { await ent.detachSession(sid) } catch (e) {} } } catch (e) {}
+      dropRegistrySession(sid)
       await restoreOne(sid)
-      // Rebuild from the post-unlink disk baseline before reporting success.
-      // Merely deleting the two Maps above does not notify/rebuild Workspace
-      // entities, leaving the client with an orphaned “未分组” snapshot.
-      try { await reindexRegistry() } catch (e) { /* tombstone still prevents resurrection */ }
       store.items = store.items.filter((t) => String(t.sessionId) !== sid)
       purged = true
     })
@@ -1174,6 +1203,57 @@ export function apply(ctx) {
   // zstd artifact encoding) with a backup + rollback so a failure never leaves
   // the session half-moved.
 
+  // 单条更新/移除宿主 WorkspaceRegistry 的内存索引，严禁调用 replaceHeaderIndex：
+  // replaceHeaderIndex 会先同步执行 sessionPaths.clear() 再逐条异步 realpath+stat，
+  // 重建窗口内任何并发触发的 WorkspaceEntity.mutate() 都会把尚未扫回的会话当作失效成员
+  // 从 workspace.json 的 sessionIds 中永久剪除。单条同步写入零异步空窗，彻底杜绝脱组竞态。
+  function syncRegistrySession(sid, headerObj, canonicalPath) {
+    if (!w || !sid) return
+    const key = String(sid)
+    try { if (headerObj && w.headers && typeof w.headers.set === 'function') w.headers.set(key, headerObj) } catch (e) {}
+    try { if (canonicalPath && w.sessionPaths && typeof w.sessionPaths.set === 'function') w.sessionPaths.set(key, canonicalPath) } catch (e) {}
+    try { if (w.missingSessionPaths && typeof w.missingSessionPaths.delete === 'function') w.missingSessionPaths.delete(key) } catch (e) {}
+    try { if (w.invalidSessionPaths && typeof w.invalidSessionPaths.delete === 'function') w.invalidSessionPaths.delete(key) } catch (e) {}
+  }
+
+  function dropRegistrySession(sid) {
+    if (!w || !sid) return
+    const key = String(sid)
+    try { if (w.sessionPaths && typeof w.sessionPaths.delete === 'function') w.sessionPaths.delete(key) } catch (e) {}
+    try { if (w.headers && typeof w.headers.delete === 'function') w.headers.delete(key) } catch (e) {}
+    try { if (w.missingSessionPaths && typeof w.missingSessionPaths.delete === 'function') w.missingSessionPaths.delete(key) } catch (e) {}
+    try { if (w.invalidSessionPaths && typeof w.invalidSessionPaths.delete === 'function') w.invalidSessionPaths.delete(key) } catch (e) {}
+  }
+
+  async function resolveExistingPath(rawPath) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return null
+    let p = String(rawPath).trim()
+    if (p.startsWith('~/')) p = join(homedir(), p.slice(2))
+    if (!isAbsolute(p)) p = join(homedir(), p)
+    try { return await realpath(p) } catch (e) { return null }
+  }
+
+  async function attachToTargetWorkspace(sid, headerObj, canonical, target) {
+    const wsCanon = (target && typeof target.path === 'string' && target.path) ? target.path : canonical
+    for (const ent of w.list()) {
+      if (ent && ent.id === target.id) continue
+      try { await ent.detachSession(sid) } catch (e) { /* ignore */ }
+    }
+    syncRegistrySession(sid, headerObj, wsCanon)
+    await target.attachSession(sid)
+    // Verify the membership actually landed on the target workspace. DSH's
+    // WorkspaceEntity.attachSession persists asynchronously; if it silently
+    // no-ops (e.g. the session's durable cwd still points elsewhere) the UI
+    // would show "moved" while the sidebar keeps the old grouping. Fail loud
+    // instead of returning a fake success.
+    const verified = (() => {
+      try { return Array.isArray(target.sessionIds) && target.sessionIds.includes(sid) } catch (e) { return false }
+    })()
+    if (!verified) {
+      throw new Error('移动后校验失败：会话未出现在目标工作区，请重试或重启 DSH。')
+    }
+  }
+
   async function moveTargetWorkspace(rawPath) {
     if (typeof rawPath !== 'string' || !rawPath.trim()) throw new Error('缺少目标工作区路径')
     let p = String(rawPath).trim()
@@ -1190,6 +1270,40 @@ export function apply(ctx) {
 
   async function moveOne(sid, targetPath) {
     requireCapability(capabilities, 'move')
+    // 同路径快路径：若目标目录已存在且会话当前 cwd 与之相同，无需搬运日志文件或抢写锁——
+    // 已在目标账本（target.sessionIds）则幂等返回 already:true；若曾脱组落在「未分组」，
+    // 直接补调 attachSession 在线重新认领（即使会话当前正被打开，也不需要排队重启）。
+    const targetCanonProbe = await resolveExistingPath(targetPath)
+    if (targetCanonProbe) {
+      let fastHeader = null
+      try {
+        const snap = await persistence.statSession(sid)
+        if (snap && snap.header && String(snap.header.id) === String(sid)) fastHeader = snap.header
+      } catch (e) { fastHeader = null }
+      if (fastHeader && fastHeader.cwd) {
+        let oldCanonProbe = null
+        try { oldCanonProbe = await realpath(fastHeader.cwd) } catch (e) { oldCanonProbe = null }
+        if (oldCanonProbe && oldCanonProbe === targetCanonProbe) {
+          const { canonical, entity: target } = await moveTargetWorkspace(targetPath)
+          const wsCanon = (target && typeof target.path === 'string' && target.path) ? target.path : canonical
+          const alreadyInTarget = (() => {
+            try { return Array.isArray(target.sessionIds) && target.sessionIds.includes(sid) } catch (e) { return false }
+          })()
+          if (alreadyInTarget) {
+            return { ok: true, already: true, workspaceId: target.id, workspaceTitle: target.title, workspacePath: wsCanon }
+          }
+          await attachToTargetWorkspace(sid, fastHeader, wsCanon, target)
+          return {
+            ok: true,
+            moved: true,
+            workspaceId: target.id,
+            workspaceTitle: target.title,
+            workspacePath: wsCanon,
+          }
+        }
+      }
+    }
+
     // Only block the *active* conversation. ctx.sessions keeps instantiated
     // sessions alive after you switch away, so the old check (sessions.get(sid))
     // wrongly rejected every opened session — you could never move one you'd
@@ -1211,12 +1325,26 @@ export function apply(ctx) {
     const oldCwd = meta.cwd || null
 
     const { canonical, entity: target } = await moveTargetWorkspace(targetPath)
+    const wsCanon = (target && typeof target.path === 'string' && target.path) ? target.path : canonical
 
     if (oldCwd) {
       let oldCanon = null
       try { oldCanon = await realpath(oldCwd) } catch (e) { oldCanon = null }
       if (oldCanon === canonical) {
-        return { ok: true, already: true, workspaceId: target.id, workspaceTitle: target.title }
+        const alreadyInTarget = (() => {
+          try { return Array.isArray(target.sessionIds) && target.sessionIds.includes(sid) } catch (e) { return false }
+        })()
+        if (alreadyInTarget) {
+          return { ok: true, already: true, workspaceId: target.id, workspaceTitle: target.title, workspacePath: wsCanon }
+        }
+        await attachToTargetWorkspace(sid, meta, wsCanon, target)
+        return {
+          ok: true,
+          moved: true,
+          workspaceId: target.id,
+          workspaceTitle: target.title,
+          workspacePath: wsCanon,
+        }
       }
     }
 
@@ -1415,32 +1543,15 @@ export function apply(ctx) {
       }
     } catch (e) { /* best-effort */ }
 
-    // 2) Reassign workspace membership (durable records + in-memory index).
-    for (const ent of w.list()) {
-      try { await ent.detachSession(sid) } catch (e) { /* ignore */ }
-    }
-    if (w.headers && typeof w.headers.set === 'function') w.headers.set(sid, newHeader)
-    if (w.sessionPaths && typeof w.sessionPaths.set === 'function') w.sessionPaths.set(sid, canonical)
-    await target.attachSession(sid)
-
-    // Verify the membership actually landed on the target workspace. DSH's
-    // WorkspaceEntity.attachSession persists asynchronously; if it silently
-    // no-ops (e.g. the session's durable cwd still points elsewhere) the UI
-    // would show "moved" while the sidebar keeps the old grouping. Fail loud
-    // instead of returning a fake success.
-    const verified = (() => {
-      try { return target.sessionIds.includes(sid) } catch (e) { return false }
-    })()
-    if (!verified) {
-      throw new Error('移动后校验失败：会话未出现在目标工作区，请重试或重启 DSH。')
-    }
+    // 2) Reassign workspace membership (durable records + single-session in-memory index).
+    await attachToTargetWorkspace(sid, newHeader, wsCanon, target)
 
     return {
       ok: true,
       moved: true,
       workspaceId: target.id,
       workspaceTitle: target.title,
-      workspacePath: canonical,
+      workspacePath: wsCanon,
       ...(moveNotes.length > 0 ? { notes: moveNotes } : {}),
     }
   }
@@ -1503,7 +1614,6 @@ export function apply(ctx) {
           }
         }
       }
-      if (moved > 0) { try { await reindexRegistry() } catch (e) { /* best-effort */ } }
     } finally {
       queueRunning = false
     }
@@ -1549,25 +1659,6 @@ export function apply(ctx) {
     if (tickTimer && typeof tickTimer.unref === 'function') tickTimer.unref()
     return () => { for (const t of timers) clearTimeout(t); clearInterval(tickTimer) }
   })
-
-  // Force the host's WorkspaceRegistry to rebuild its in-memory sessionPath
-  // index from the durable persistence headers. DSH's WorkspaceEntity.sessionIds
-  // is a *getter* that filters record.sessionIds by `host.sessionPath(id) ===
-  // record.path`; that sessionPath Map is only repopulated at startup (bootstrap
-  // + indexHeaders). So even after a successful move writes the durable cwd,
-  // the running process keeps attributing the session to its OLD workspace until
-  // a restart — unless we reindex here. Calling this right after move makes the
-  // sidebar reflect the new grouping with NO restart required.
-  async function reindexRegistry() {
-    const reg = w
-    if (!reg || typeof reg.replaceHeaderIndex !== 'function') return false
-    let entries = null
-    try { entries = await persistence.listEntries() } catch (e) { entries = null }
-    if (!entries || !Array.isArray(entries)) return false
-    await reg.replaceHeaderIndex(entries.map((entry) => entry.header))
-    if (typeof reg.rebuildEntities === 'function') reg.rebuildEntities()
-    return true
-  }
 
   async function listWorkspaces() {
     const out = []
@@ -1673,8 +1764,7 @@ export function apply(ctx) {
       ])
     } catch (e) {}
     const visibleIds = ids.filter((id) => !hiddenIds.has(id))
-    wsByPath = {}
-    try { for (const ent of w.list()) wsByPath[ent.path] = ent } catch (e) { wsByPath = {} }
+    refreshWorkspaceIndex()
     const currentArchived = new Set((await archivedState().catch(() => ({ archivedSessionIds: [] }))).archivedSessionIds || [])
     const usage = await collectUsage(entries)
     // 先按指纹把「缓存命中」与「需要补齐」分开。
@@ -2311,8 +2401,7 @@ export function apply(ctx) {
           const tombstones = trashStore.purgedSessionIds.map(String).filter((id) => !present.has(id))
           const hidden = new Set([...trashStore.items.map((item) => String(item.sessionId)), ...tombstones])
           const idStrs = ids.map(String).filter((id) => !hidden.has(id) && (materialized.has(id) || (live && live.get(id))))
-          wsByPath = {}
-          try { for (const ent of w.list()) wsByPath[ent.path] = ent } catch (e) { wsByPath = {} }
+          refreshWorkspaceIndex()
           // issue #8：归档列表也复用「缓存直读 + 后台预热」的统一管线。
           // 旧实现逐条 resolveOne(id)（无 header、无指纹）——冷启动对每条归档
           // 会话整本解码，且连进程内缓存都永远命中不了。
@@ -2940,13 +3029,9 @@ export function apply(ctx) {
           if (moved.queued) return json(res, { sessionId: sid, ...moved })
           // 移动会改写日志 frame0 的 cwd：元数据（cwd）已变，主动丢弃缓存条目，
           // 不等 mtime 指纹自然失效（Windows 上 mtime 精度较粗，指纹可能不变）。
+          // 工作区成员与单条内存索引已在 moveOne 内通过 attachToTargetWorkspace
+          // 同步落定并由 domain/changed 推送给侧边栏，不再调用全量 replaceHeaderIndex。
           metaCache.invalidate(sid)
-          // Reindex the host's in-memory sessionPath index so the sidebar
-          // reflects the new grouping immediately (no DSH restart needed).
-          // Do this before replying: drag/drop and menu clients treat a 2xx
-          // response as the commit point and must never announce success while
-          // the sidebar still holds the old workspace index.
-          try { await reindexRegistry() } catch (e) { /* best-effort */ }
           json(res, { sessionId: sid, ...moved })
         } catch (e) {
           json(res, { ok: false, code: e && e.code, error: String((e && e.message) || e) }, errorStatus(e))
@@ -2984,7 +3069,6 @@ export function apply(ctx) {
               failed.push(err)
             }
           }
-          try { await reindexRegistry() } catch (e) { /* best-effort */ }
           json(res, {
             moved,
             failed,

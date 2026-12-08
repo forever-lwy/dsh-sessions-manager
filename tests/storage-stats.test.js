@@ -40,12 +40,20 @@ test('aggregateStorage groups per workspace and sorts by size', () => {
   assert.equal(out.workspaces[1].bytes, 500)
 })
 
-test('aggregateStorage buckets workspace-less sessions under 未分组', () => {
-  const out = aggregateStorage([item('orphan', 42, null), item('b', 10, '/ws')])
+test('aggregateStorage buckets workspace-less and detached sessions under 未分组', () => {
+  const out = aggregateStorage([
+    item('orphan', 42, null),
+    item('detached', 18, '/ws', { workspaceTitle: null, workspaceUnassigned: true }),
+    item('b', 10, '/ws'),
+  ])
   const bucket = out.workspaces.find((w) => w.key === UNGROUPED_KEY)
   assert.ok(bucket, 'expected an ungrouped bucket')
   assert.equal(bucket.path, null)
-  assert.equal(bucket.bytes, 42)
+  assert.equal(bucket.bytes, 60)
+  assert.equal(bucket.sessions, 2)
+  const wsBucket = out.workspaces.find((w) => w.key === '/ws')
+  assert.equal(wsBucket.title, 'w-/ws')
+  assert.equal(wsBucket.sessions, 1)
 })
 
 test('share is the fraction of total bytes (0 when nothing is sized)', () => {
