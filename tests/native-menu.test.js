@@ -9,19 +9,24 @@ const require = createRequire(new URL('../src/client/index.jsx', import.meta.url
 const source = readFileSync(new URL('../src/client/index.jsx', import.meta.url), 'utf8')
 const { code } = transformSync(source + '\nexport { installSidebarSessionMenuAug };', { loader: 'jsx', format: 'cjs' })
 
-function load() {
+function load(customFetch) {
   const module = { exports: {} }
   const timers = new Map()
   let seq = 0
   runInNewContext(code, {
     module, exports: module.exports, require, console,
     document: { addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [] },
-    fetch: async () => ({ ok: true, json: async () => ({ items: [] }) }),
+    fetch: customFetch || (async () => ({ ok: true, json: async () => ({ items: [] }) })),
     setInterval(fn) { timers.set(++seq, fn); return seq },
     clearInterval(id) { timers.delete(id) },
     setTimeout, clearTimeout,
   })
-  return { install: module.exports.installSidebarSessionMenuAug, timers }
+  return {
+    install: module.exports.installSidebarSessionMenuAug,
+    loadCapabilities: () => runInNewContext('typeof dsmLoadCapabilities === "function"', {}),
+    timers,
+    exports: module.exports,
+  }
 }
 
 test('native session menus register once, resolve synchronously and cleanly reattach', () => {
@@ -66,4 +71,47 @@ test('late native menu service withdraws the shared portal subscription', () => 
   stop()
   for (const cleanup of cleanups) cleanup()
   assert.equal(registered.size, 0)
+})
+
+test('move menu keeps same-path workspace clickable when session is workspaceUnassigned', async () => {
+  const { install } = load(async (url) => {
+    if (url === '/archived-sessions/capabilities') {
+      return { ok: true, json: async () => ({ actions: { relocateSession: { available: true } } }) }
+    }
+    if (url === '/archived-sessions/workspaces') {
+      return { ok: true, json: async () => ({ items: [{ workspaceId: 'ws-def', title: '默认', path: '/home/node/默认' }] }) }
+    }
+    if (url === '/archived-sessions/sessions') {
+      return {
+        ok: true,
+        json: async () => ({
+          items: [
+            { sessionId: 'grouped-1', workspacePath: '/home/node/默认', workspaceTitle: '默认' },
+            { sessionId: 'detached-1', workspacePath: '/home/node/默认', workspaceTitle: null, workspaceUnassigned: true },
+          ],
+        }),
+      }
+    }
+    return { ok: true, json: async () => ({ items: [] }) }
+  })
+  const entries = new Map()
+  const cleanups = []
+  const ctx = {
+    get: () => ({ register(entry) { entries.set(entry.id, entry); return () => entries.delete(entry.id) } }),
+    effect(fn) { cleanups.push(fn()) },
+  }
+  const stop = install(ctx, { on: () => () => {} })
+  // Wait for warmMenuSnapshot + dsmLoadCapabilities microtasks to settle.
+  await new Promise((r) => setTimeout(r, 20))
+  const moveEntry = entries.get('dsm.move-session')
+  const [groupedMenu] = moveEntry.resolve({ sessionId: 'grouped-1' })
+  assert.equal(groupedMenu.children[0].disabled, true, 'already grouped session must mark current workspace disabled')
+  assert.match(groupedMenu.children[0].label, /（当前）/)
+
+  const [detachedMenu] = moveEntry.resolve({ sessionId: 'detached-1' })
+  assert.equal(detachedMenu.children[0].disabled, false, 'detached session must allow clicking same-path workspace to reclaim')
+  assert.equal(detachedMenu.children[0].label, '默认')
+
+  stop()
+  for (const cleanup of cleanups) cleanup()
 })

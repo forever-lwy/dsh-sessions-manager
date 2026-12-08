@@ -40,10 +40,12 @@ export function effectiveTitleOf(item, authoritativeTitles) {
   return auth ? String(auth) : ''
 }
 
-// 拖拽迁移前置校验：同工作区拦截（workspacePath 相等即拒绝）。
-// 无 workspacePath 的会话（如侧栏 live 行尚未同步）放行，由 host 最终裁决。
+// 拖拽迁移前置校验：同工作区拦截（已归属该工作区即拒绝）。
+// 若会话虽带 workspacePath 但未进入目标工作区账本（workspaceUnassigned=true，在侧边栏
+// 处于「未分组」），放行拖拽以便直接认领回原路径工作区；无路径行同样放行由 host 裁决。
 export function canDropOnWorkspace(item, target) {
   if (!item || !target) return false
+  if (item.workspaceUnassigned) return true
   if (item.workspacePath && target.path === item.workspacePath) return false
   return true
 }
@@ -450,9 +452,10 @@ export function matchWorkspaceFilter(item, workspaceFilter = 'all') {
   const it = item && typeof item === 'object' ? item : {}
   const path = typeof it.workspacePath === 'string' ? it.workspacePath : ''
   const hasPath = typeof it.hasWorkspace === 'boolean' ? it.hasWorkspace : !!path
-  if (sel === WS_UNGROUPED) return !hasPath
-  if (sel === WS_GONE) return hasPath && !!it.workspaceGone
-  return path === sel
+  const unassigned = !!it.workspaceUnassigned
+  if (sel === WS_UNGROUPED) return !hasPath || unassigned
+  if (sel === WS_GONE) return hasPath && !unassigned && !!it.workspaceGone
+  return !unassigned && path === sel
 }
 
 // 已存筛选快照的字段域：视图与排序必须落在已知枚举里，否则应用一个不存在的

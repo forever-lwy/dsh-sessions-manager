@@ -10,10 +10,13 @@ test('authoritative title only corrects the first cold paint', () => {
 })
 
 // ---- canDropOnWorkspace：拖拽同工作区拦截 ----------------------------------
-test('blocks dropping onto the session current workspace', () => {
+test('blocks dropping onto the session current workspace unless unassigned', () => {
   const item = { sessionId: 'a', workspacePath: '/w1' }
   assert.equal(canDropOnWorkspace(item, { path: '/w1' }), false)
   assert.equal(canDropOnWorkspace(item, { path: '/w2' }), true)
+  // 脱组会话虽携带原 cwd，但在侧边栏处于「未分组」，必须允许拖回原路径工作区重新认领。
+  const detached = { sessionId: 'b', workspacePath: '/w1', workspaceUnassigned: true }
+  assert.equal(canDropOnWorkspace(detached, { path: '/w1' }), true)
 })
 
 test('allows sessions without a known workspace path (host arbitrates)', () => {
@@ -934,6 +937,22 @@ test('matchWorkspaceFilter keeps exact-path matching for real workspaces', () =>
   // 哨兵与真实路径互不误伤：路径永远是绝对路径，不会等于哨兵字面量
   assert.equal(matchWorkspaceFilter({ workspacePath: '/w1' }, WS_UNGROUPED), false)
   assert.equal(matchWorkspaceFilter({ workspacePath: '/w1' }, WS_GONE), false)
+})
+
+test('matchWorkspaceFilter treats detached (workspaceUnassigned) sessions as ungrouped', () => {
+  const detached = {
+    sessionId: 'det-1',
+    workspacePath: '/w1',
+    workspaceTitle: null,
+    workspaceCandidateTitle: '默认',
+    hasWorkspace: true,
+    workspaceGone: false,
+    workspaceUnassigned: true,
+  }
+  assert.equal(matchWorkspaceFilter(detached, 'all'), true)
+  assert.equal(matchWorkspaceFilter(detached, WS_UNGROUPED), true, 'detached sessions belong in 未分组 filter')
+  assert.equal(matchWorkspaceFilter(detached, '/w1'), false, 'detached sessions must not masquerade as grouped under /w1')
+  assert.equal(matchWorkspaceFilter(detached, WS_GONE), false, 'existing workspace is not gone')
 })
 
 test('saved filters round-trip the #29 sentinels without degradation', () => {
