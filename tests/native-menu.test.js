@@ -29,7 +29,7 @@ function load(customFetch) {
   }
 }
 
-test('native session menus register once, resolve synchronously and cleanly reattach', () => {
+test('native menus register once, cache the first star lookup and cleanly reattach', async () => {
   const { install } = load()
   const entries = new Map(), cleanups = []
   const ctx = {
@@ -38,7 +38,11 @@ test('native session menus register once, resolve synchronously and cleanly reat
   }
   const hub = { on() { assert.fail('native menus must not subscribe to portal DOM') } }
   const stop = install(ctx, hub)
-  assert.equal(entries.size, 3)
+  const menuIds = ['dsm.delete-session', 'dsm.mark-unread', 'dsm.move-session', 'dsm.star']
+  assert.deepEqual([...entries.keys()].sort(), menuIds)
+  const star = entries.get('dsm.star')
+  const first = await star.resolve({ sessionId: 'test-session' })
+  assert.equal(first[0].id, 'star')
   assert.equal(install(ctx, hub), undefined)
   for (const entry of entries.values()) {
     const resolved = entry.resolve({ sessionId: 'test-session' })
@@ -48,7 +52,7 @@ test('native session menus register once, resolve synchronously and cleanly reat
   stop()
   for (const cleanup of cleanups.splice(0)) cleanup()
   const stopAgain = install(ctx, hub)
-  assert.equal(entries.size, 3)
+  assert.deepEqual([...entries.keys()].sort(), menuIds)
   stopAgain()
   for (const cleanup of cleanups) cleanup()
   assert.equal(entries.size, 0)
@@ -67,7 +71,7 @@ test('late native menu service withdraws the shared portal subscription', () => 
   for (const tick of timers.values()) tick()
   assert.equal(subscribed, 0)
   assert.equal(timers.size, 0)
-  assert.equal(registered.size, 3)
+  assert.deepEqual([...registered.keys()].sort(), ['dsm.delete-session', 'dsm.mark-unread', 'dsm.move-session', 'dsm.star'])
   stop()
   for (const cleanup of cleanups) cleanup()
   assert.equal(registered.size, 0)

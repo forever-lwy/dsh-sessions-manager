@@ -26,7 +26,15 @@ before(async () => {
   const listeners = new Map()
   const ctx = {
     workspaceRegistry: { list: () => [], state, archiveSession: async () => {} },
-    sessionPersistence: { list: async () => [header], locate: () => ({ path: file }), readFrom: async () => ({ meta: header, events: [] }) },
+    sessionPersistence: {
+      root,
+      list: async () => [header],
+      open: async (sessionId, mode) => {
+        assert.equal(sessionId, id)
+        assert.equal(mode, 'read')
+        return { header, read: async () => [], close: async () => {} }
+      },
+    },
     sessionQuery: {},
     storageDomain: { get: () => ({ global: { get: () => state, set: async next => Object.assign(state, next) } }) },
     webServer: { register: route => { routes.set(route.path, route.handler); return () => {} } },

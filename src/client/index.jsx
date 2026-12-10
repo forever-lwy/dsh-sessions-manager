@@ -13,7 +13,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createDomHub } from './dom-hub.js'
 import { installSessionSync, shouldHideEmptySession } from './session-sync.js'
-import { aliveSessionCount, applyTagFilter, canDropOnWorkspace, collapsedVisibleTotal, countRenderedVisible, dragAutoScrollStep, effectiveTitleOf, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, matchWorkspaceFilter, noticeToastPlan, openSubagentToast, overflowPlan, pathTail, remainingRows, sessionForNodes, shortId, shouldHideEmptyGroup, starredOf, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
+import { aliveSessionCount, applyTagFilter, canDropOnWorkspace, collapsedVisibleTotal, countRenderedVisible, deriveKidsByParent, dragAutoScrollStep, effectiveTitleOf, filterShapeFromSaved, filterSnapshotOf, foldBranches, foldOrphanSubagents, foldSubagents, kidsBadgeA11y, matchWorkspaceFilter, MENU_ICON_KEYS, noticeToastPlan, openSubagentToast, overflowPlan, overlayStarred, pathTail, STAR_PATH, remainingRows, sessionForNodes, shortId, shouldHideEmptyGroup, STAR_ICON_KEYS, starMenuIconKey, starMenuLabel, starredOf, subRowLabel, subRowStaggerMs, subTreeHasColdTitle, subTreeWarming, tagDeleteConfirm, titleBackfillDecision, toastDurationFor, unreadMenuIconKey, workspaceForNodes, WS_GONE, WS_UNGROUPED } from './logic.js'
 
 export const inject = ['slots']
 
@@ -24,7 +24,7 @@ function loadPanelPrefs() {
 
 const CSS = `
 /* 设计令牌直连 runtime：0.2.0 起 fill-elevated / fill-subtle / fill-secondary /
-   label-inverted / state-warning-primary 这五个 alias 已不存在（0.2.2-rc.3 令牌表
+   label-inverted / state-warning-primary 这五个 alias 已不存在（0.2.2-rc.5 令牌表
    复核仍然没有），一律改用 bg-layer-1 / bg-layer-2 / label-primary-foreground /
    state-warn-primary。3.7.12 及更早版本靠一段 :where(:root) 重映射兜底，3.7.13
    直接在引用处写新名——少一层间接，也不再把旧名重新注入全局命名空间。 */
@@ -269,52 +269,44 @@ async function postJSON(path, body) {
 
 // 打开一个会话（尤其是侧栏不渲染的子代理会话）。
 //
-// 只走官方公开契约，按方法存在性分支、不写死核心版本：
-//   旧核心（≤0.1.6）  ctx.get('sessions') 自带
-//     sessions.open(id)                 —— 选中会话为当前
-//     sessions.refreshSubagents(parent) —— 刷新某父会话的直接子代理目录
-//     sessions.openSubagent(address)    —— 用「直接父 + 子」地址打开目录里的子代理
-//   新核心（0.1.7+ / 0.2.0+）sessions 退化为会话数据流服务（retain/release/
-//     readPage…，没有 open），切换会话的公开入口是 uiWorkspace.openSession(target)：
-//     target 为会话 id 字符串，或 {parentSessionId, childSessionId, mode} 子代理
-//     地址（与旧 openSubagent 契约同形，replaceMain 经 sessions.retain 原生支持；
-//     id 命中已加载目录的子代理时核心会自动解析地址）。核心侧栏点会话走的就是
-//     这条路径（dsh-workspace-kit 0.1.12 起同样从 ctx.sessions.open 迁移过来）。
-// 拿不到任何服务时返回 null，由调用方给出降级提示，绝不触碰私有内部状态。
+// 支持底板 DSH 0.2：sessions 是会话数据流服务（retain/release/readPage…），
+// 切换会话的唯一公开入口是 uiWorkspace.openSession(target)。target 为会话 id
+// 字符串，或 {parentSessionId, childSessionId, mode} 子代理地址；id 命中已加载
+// 目录的子代理时核心会自动解析地址。核心侧栏点会话走的就是这条路径。
+// ≤0.1.6 那套 ctx.get('sessions').open / openSubagent 已随 0.1.x 下线。
+// 拿不到服务时返回 null，由调用方给出降级提示，绝不触碰私有内部状态。
 let dsmClientCtx = null
 function dsmSessionsService() {
   try {
     if (!dsmClientCtx || typeof dsmClientCtx.get !== 'function') return null
-    const native = dsmClientCtx.get('sessions')
-    if (native && (typeof native.open === 'function' || typeof native.openSubagent === 'function')) return native
     const ui = dsmClientCtx.get('uiWorkspace')
-    if (!ui || typeof ui.openSession !== 'function') return native
+    if (!ui || typeof ui.openSession !== 'function') return null
     let lastOpened = null
     const bridge = {
       open(id) {
         if (id === null || id === undefined) return
         const target = String(id)
         // 地址未加载的子代理会在这里被核心拒绝（unknown session），调用方
-        // 依赖抛错落回 openSubagent 地址路径，因此不吞异常。
+        // 依赖抛错落回子代理地址路径，因此不吞异常。
         ui.openSession(target)
         lastOpened = target
       },
       openSubagent(address) {
         if (address === null || address === undefined) return
         if (typeof address === 'object') {
-          // 逐字段原样透传（parentSessionId / childSessionId / mode），新核心
-          // 的 retain 直接以该地址解析历史路由。
+          // 逐字段原样透传（parentSessionId / childSessionId / mode），核心的
+          // retain 直接以该地址解析历史路由。
           ui.openSession(address)
           lastOpened = String(address.childSessionId)
         } else {
           bridge.open(address)
         }
       },
-      // 新核心的子代理目录由投影自动维护，无需手动刷新。
+      // 子代理目录由投影自动维护，无需手动刷新。
       refreshSubagents() {},
     }
-    // dsmCurrentSessionId 走 list.getSnapshot().current 校验切换结果；桥接下
-    // 核心未公开等价快照，以自己最近一次成功提交的目标为准。
+    // dsmCurrentSessionId 走 list.getSnapshot().current 校验切换结果；核心未公开
+    // 等价快照，以自己最近一次成功提交的目标为准。
     Object.defineProperty(bridge, 'list', {
       configurable: true,
       get() { return { getSnapshot: () => ({ current: lastOpened }) } },
@@ -2660,6 +2652,13 @@ function SessionPanel({ workspacesSvc }) {
 // the session id (and current cwd) off that fiber, then clone an existing menu
 // item to append "移动会话" / "删除会话". This is intentionally a DOM shim and is
 // fragile against DSH UI updates (class names / fiber shape / menu markup).
+/* 子代理行的名字按内容收缩、体积靠 margin-left:auto 右对齐：短标题不再被拉伸出
+   空档，体积那一列的对齐也保住（数据列对齐比「填满」更重要）。
+   只作用于侧栏子代理行 —— .dsm-sub-name 这个类名移动菜单也在用，那边仍要
+   flex:1 把「当前」标记顶到右边缘，不能被这条规则带走。
+   注：这段必须留在模板字符串外面。CSS 模板是反引号字符串，注释里只要出现一个
+   反引号就会提前闭合它，后面整段 CSS 会变成 JS 表达式，factory 求值时报
+   ReferenceError（v3.9.0 的事故，issue #33）。同理，模板内不要写 ${。 */
 const SIDEBAR_AUG_CSS = `
 .dsm-backdrop{position:fixed;inset:0;z-index:2147483600;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px}
 .dsm-dlg{width:min(420px,92vw);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l3);border-radius:14px;padding:18px;box-shadow:0 16px 48px rgb(0 0 0/.28);display:flex;flex-direction:column;gap:12px}
@@ -2731,14 +2730,28 @@ const SIDEBAR_AUG_CSS = `
 .dsm-lineage-kids,.dsm-lineage-size{font-size:11px;opacity:.65;white-space:nowrap}
 .dsm-lineage-livechip{font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(234,179,8,.18);color:#A16207;white-space:nowrap}
 .dsm-lineage-acts{display:flex;gap:4px}
-.dsm-kids-badge{appearance:none;display:inline-flex;align-items:center;gap:3px;margin-left:auto;padding:1px 7px;border:none;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary);font-size:10px;font-weight:600;line-height:15px;cursor:pointer;flex:none;pointer-events:auto}
-.dsm-subs{display:flex;flex-direction:column;gap:2px;padding:2px 0 6px 26px;pointer-events:auto}
+.dsm-kids-badge{appearance:none;display:inline-flex;align-items:center;gap:4px;margin-left:auto;padding:1px 7px;border:none;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,transparent);color:var(--dsw-alias-state-business-primary);font-size:10px;font-weight:600;line-height:15px;cursor:pointer;flex:none;pointer-events:auto}
+/* issue #32：caret 用旋转而不是切 ▸/▾ 字符——字符替换是瞬跳，旋转才有方向感。 */
+.dsm-kids-caret{width:0;height:0;flex:none;border-left:4px solid currentColor;border-top:3px solid transparent;border-bottom:3px solid transparent;transition:transform .16s ease}
+.dsm-kids-badge.dsm-open .dsm-kids-caret{transform:rotate(90deg)}
+.dsm-kids-n{font-variant-numeric:tabular-nums}
+/* 引导线挂在容器上而不是每行：行与行之间有 2px 间隙，逐行画会被切成虚线。 */
+.dsm-subs{position:relative;display:flex;flex-direction:column;gap:2px;padding:2px 0 6px 26px;pointer-events:auto;animation:dsm-subs-in .18s ease-out}
+.dsm-subs::before{content:'';position:absolute;left:26px;top:2px;bottom:6px;width:1px;background:var(--dsw-alias-border-l2);pointer-events:none}
+@keyframes dsm-subs-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@keyframes dsm-sub-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+.dsm-sub-enter{animation:dsm-sub-in .16s ease-out both}
 .dsm-sub-row{display:flex;align-items:center;gap:8px;min-height:24px;padding-right:6px;border-radius:7px;font-size:11.5px;color:var(--dsw-alias-label-secondary);position:relative}
-.dsm-sub-row::before{content:'';position:absolute;left:0;top:0;bottom:0;width:1px;background:var(--dsw-alias-border-l2)}
 .dsm-sub-row:hover{background:var(--dsw-alias-interactive-bg-hover);cursor:pointer}
 .dsm-sub-row:hover .dsm-sub-name{color:var(--dsw-alias-label-primary)}
 .dsm-sub-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsm-sub-meta{flex:none;font-size:10.5px;opacity:.8}
+.dsm-sub-row .dsm-sub-name{flex:0 1 auto}
+.dsm-sub-unnamed{color:var(--dsw-alias-label-tertiary)}
+/* 骨架条：定宽占位 + transform 扫光（只走合成层，不做逐帧重绘）。 */
+.dsm-sub-row .dsm-sub-skeleton{position:relative;flex:0 0 auto;width:56%;height:9px;border-radius:5px;background:var(--dsw-alias-bg-layer-1);overflow:hidden}
+.dsm-sub-skeleton::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--dsw-alias-label-tertiary) 18%,transparent),transparent);animation:dsm-shimmer 1.2s ease-in-out infinite}
+@keyframes dsm-shimmer{to{transform:translateX(100%)}}
+.dsm-sub-meta{flex:none;margin-left:auto;font-size:10.5px;opacity:.8}
 .dsm-sub-live .dsm-sub-meta{color:var(--dsw-alias-state-warn-primary);opacity:1;font-weight:600}
 .dsm-sub-acts{display:none;align-items:center;gap:4px;flex:none}
 .dsm-sub-row:hover .dsm-sub-acts,.dsm-sub-row:focus-within .dsm-sub-acts{display:inline-flex}
@@ -2762,7 +2775,7 @@ const SIDEBAR_AUG_CSS = `
 [role="treeitem"].dsm-row-active>.dsm-kids-badge,[role="treeitem"].dsm-row-active>.dsm-tag,
 [role="treeitem"].dsm-row-open>.dsm-kids-badge,
 [role="treeitem"]:focus-within>.dsm-kids-badge,[role="treeitem"]:focus-within>.dsm-tag{display:inline-flex}
-@media (prefers-reduced-motion:reduce){.dsm-row-sub{transition:none}.dsm-row-flash{transition:none}}
+@media (prefers-reduced-motion:reduce){.dsm-row-sub{transition:none}.dsm-row-flash{transition:none}.dsm-subs,.dsm-sub-enter{animation:none}.dsm-sub-skeleton::after{animation:none}.dsm-kids-caret{transition:none}}
 @media (max-width:640px){.dsm-storage-bar{display:none}.dsm-storage-count{max-width:40%}}
 `
 
@@ -2917,6 +2930,7 @@ async function dsmReadTrashIds() {
     for (const [id, info] of Object.entries((r && r.lineage) || {})) {
       if (info && typeof info === 'object') dsmLineage.set(String(id), info)
     }
+    dsmStateVersion++
     // v3.6.2：预热完成的瞬间广播一次（面板挂自动补刷新；侧栏靠节拍恢复 32s）。
     // T1：旧 host 无 refinePending 字段 → !!undefined===false，节拍/广播语义
     // 与 3.6.2 完全一致（新 client 绝不在旧 host 上疯轮询）。
@@ -2957,11 +2971,16 @@ async function dsmReadTrashIds() {
 // tombstone can never outlive its server record. (dsmServerPurgedIds is
 // declared with the trash-state group above.)
 const dsmPendingPurged = new Set()
+// 侧栏权威数据的版本号：回收站 / 墓碑 / 血缘 / 权威标题任一变化就 +1。
+// paint 用它缓存派生集合——否则每一帧都要重建一次 purged Set 和
+// 「父会话 → 子代理数」映射，而这两样在一帧内几乎永远没变。
+let dsmStateVersion = 0
 function dsmLoadPurged() {
   return new Set([...dsmServerPurgedIds, ...dsmPendingPurged])
 }
 function dsmMarkPurged(ids) {
   ids.forEach((id) => dsmPendingPurged.add(String(id)))
+  dsmStateVersion++
   if (dsmRepaintDots) dsmRepaintDots()
 }
 
@@ -3263,13 +3282,31 @@ function installSidebarSessionMenuAug(ctx, hub) {
   const contextMenuSvc = () => {
     try { return ctx && typeof ctx.get === 'function' ? ctx.get('contextMenus') : null } catch (e) { return null }
   }
-  // 移动会话的子菜单要工作区清单。0.2.2-rc.3 的 registry 给每条贡献的 resolve 定了
-  // 预算（Config.resolutionTimeoutMs 默认 1000ms）：超时按失败处理，菜单项会直接
+  // 移动会话的子菜单要工作区清单。0.2.2-rc.3 起的 registry 给每条贡献的 resolve 定了
+  // 预算（Config.resolutionTimeoutMs 默认 1000ms；rc.5 复核同一份 client 产物，
+  // 预算未变）：超时按失败处理，菜单项会直接
   // 消失并弹一条失败提示。所以 resolve 一律**同步**只读缓存，绝不在里面等网络：
   // 缓存空就返回一个 disabled 项，同时在后台预热，下次打开菜单即可用。
-  let menuSnapshot = { at: 0, workspaces: [], sessionPath: new Map() }
+  // 收藏状态搭同一份快照：/archived-sessions/sessions 的每一项已由 host 注解
+  // `starred`（src/index.js allSessionItems），所以 ⋯ 菜单的「收藏 / 取消收藏」
+  // 既不需要新路由，也不需要异步 resolve（rc.3 的 1s 预算）。
+  let menuSnapshot = { at: 0, workspaces: [], sessionPath: new Map(), starred: new Set() }
   let menuSnapshotLoading = null
   const MENU_SNAPSHOT_TTL = 30000
+  // 本地刚改过星标的会话：菜单快照的刷新请求可能早于这次写入发出、晚于它返回，
+  // 直接把服务端的旧状态盖回来，刚点的「收藏」就会当场变回原文案。这里按时间
+  // 兜一层：窗口内以本地为准，过期条目在下次构建快照时顺手清掉。
+  const starLocal = new Map()
+  // 与 MENU_SNAPSHOT_TTL 一致：超过这个时长的写入不算「刚点过」，交回服务端真值。
+  const STAR_LOCAL_TTL = 30000
+  // 收藏改完立刻回写快照：同一次会话里 TTL 内再开菜单很常见，文案不能等下次刷新。
+  const setStarSnapshot = (id, starred) => {
+    const next = new Set(menuSnapshot.starred)
+    if (starred) next.add(id)
+    else next.delete(id)
+    starLocal.set(id, { starred, at: Date.now() })
+    menuSnapshot = { ...menuSnapshot, starred: next }
+  }
   const refreshMenuSnapshot = () => {
     if (menuSnapshotLoading) return menuSnapshotLoading
     menuSnapshotLoading = (async () => {
@@ -3279,12 +3316,20 @@ function installSidebarSessionMenuAug(ctx, hub) {
           postJSON('/archived-sessions/sessions', {}),
         ])
         const sessionPath = new Map()
+        const serverStarred = []
         for (const item of (sess && sess.items) || []) {
-          if (item && item.sessionId != null && typeof item.workspacePath === 'string' && !item.workspaceUnassigned && !item.workspaceGone) {
-            sessionPath.set(String(item.sessionId), item.workspacePath)
+          if (!item || item.sessionId == null) continue
+          const id = String(item.sessionId)
+          if (typeof item.workspacePath === 'string' && !item.workspaceUnassigned && !item.workspaceGone) {
+            sessionPath.set(id, item.workspacePath)
           }
+          if (item.starred === true) serverStarred.push(id)
         }
-        menuSnapshot = { at: Date.now(), workspaces: (ws && ws.items) || [], sessionPath }
+        // 在途刷新带来的可能是写入前的旧状态：本地最近写过的会话以本地为准。
+        const now = Date.now()
+        const { starred, expired } = overlayStarred(serverStarred, starLocal, now, STAR_LOCAL_TTL)
+        for (const id of expired) starLocal.delete(id)
+        menuSnapshot = { at: now, workspaces: (ws && ws.items) || [], sessionPath, starred }
       } catch (e) {
         // 保留上一份快照：宁可列稍旧的工作区，也不要让「移动会话」整项消失。
       } finally {
@@ -3299,17 +3344,22 @@ function installSidebarSessionMenuAug(ctx, hub) {
     if (Date.now() - menuSnapshot.at < MENU_SNAPSHOT_TTL) return
     refreshMenuSnapshot().catch(() => {})
   }
-  // 0.2.2-rc.3 的 registry 对同 (target, id) 的重复注册**直接抛错**，所以本函数
+  // 0.2.2-rc.3 起的 registry 对同 (target, id) 的重复注册**直接抛错**（rc.5 未变），
+  // 所以本函数
   // 只能成功进入一次：一次性置位把这个入口变成幂等的（install 自身还有
   // sidebarMenuAugInstalled 兜底，插件卸载时 ctx.effect 会跑注销函数）。
   let dataMenusRegistered = false
   const registerDataMenus = (svc) => {
     if (dataMenusRegistered) return
-    dataMenusRegistered = true
+    // 单条注册失败（例如旧实例还没注销导致的重复注册）不该拖垮其余菜单项：逐条兜住，
+    // 失败的那条只是不出现。
+    const registerOne = (make, label) => {
+      try { ctx.effect(make, label) } catch (e) { /* 这一条不出现，其余照旧 */ }
+    }
     // 官方会话项 order：pin 100 / rename 200 / fork 300 / 复制 ID 450 / 归档 600
     // （归档带 afterContent，渲染在同级 footer）。标记未读排最前；移动与删除
     // 同样走 afterContent，按「归档 → 移动 → 删除」的危险度递增顺序排在后面。
-    ctx.effect(() => svc.register({
+    registerOne(() => svc.register({
       id: 'dsm.mark-unread',
       target: 'session',
       order: 50,
@@ -3319,11 +3369,51 @@ function installSidebarSessionMenuAug(ctx, hub) {
         return [{
           id: 'toggle',
           label: marked ? '标记已读' : '标记未读',
+          icon: { key: unreadMenuIconKey(marked) },
           run: () => { dsmToggleManual(id) },
         }]
       },
     }), 'dsm: mark unread menu')
-    ctx.effect(() => svc.register({
+    // 收藏：会话级状态开关，排主组末尾（复制 ID 450 / 在应用中打开 500 之后、
+    // 归档 600 起的 footer 之前），不与「移动/删除」这类危险动作混排。
+    const starMenuItem = (id, starred) => ({
+      id: 'star',
+      label: starMenuLabel(starred),
+      icon: { key: starMenuIconKey(starred) },
+      // 乐观更新 + 失败回滚，与设置面板 toggleStar 同一套契约。失败自己报，
+      // 不依赖宿主的失败文案（菜单项文案已回滚成原值，不报就是静默失败）。
+      run: async () => {
+        // 以「用户看到的那一面」为准：宿主只在 observe 通知时重解析文案，快照在
+        // 菜单开着的这几百毫秒里被刷新的话，重读值会与文案相反（点「收藏会话」
+        // 却把收藏取消了）。resolve 时读到的 starred 才是菜单文案的来源。
+        const next = !starred
+        setStarSnapshot(id, next)
+        try {
+          await postJSON('/archived-sessions/star/set', { sessionId: id, starred: next })
+          toast(next ? '已收藏' : '已取消收藏')
+        } catch (e) {
+          setStarSnapshot(id, !next)
+          toast('收藏失败：' + String((e && e.message) || e))
+        }
+      },
+    })
+    // 同步 resolve 读快照里的布尔。唯一的例外是「快照从没拉成功过」：那时同步读会把
+    // 已收藏的会话显示成「收藏会话」，点下去只落一次重复收藏 —— 这种冷启动等一次往返
+    // 换准确文案（宿主给异步 resolve 的预算是 1 秒）。
+    registerOne(() => svc.register({
+      id: 'dsm.star',
+      target: 'session',
+      order: 550,
+      resolve: ({ sessionId }) => {
+        const id = String(sessionId)
+        if (!menuSnapshot.at) {
+          return refreshMenuSnapshot().then(() => [starMenuItem(id, menuSnapshot.starred.has(id))])
+        }
+        warmMenuSnapshot() // 过期时后台补齐，下一次打开就是真状态
+        return [starMenuItem(id, menuSnapshot.starred.has(id))]
+      },
+    }), 'dsm: star session menu')
+    registerOne(() => svc.register({
       id: 'dsm.move-session',
       target: 'session',
       order: 700,
@@ -3333,6 +3423,7 @@ function installSidebarSessionMenuAug(ctx, hub) {
         const disabled = (reason) => [{
           id: 'move',
           label: '移动会话',
+          icon: { key: MENU_ICON_KEYS.move },
           afterContent: true,
           disabled: true,
           ...(reason ? { failureLabel: reason } : {}),
@@ -3348,6 +3439,7 @@ function installSidebarSessionMenuAug(ctx, hub) {
         return [{
           id: 'move',
           label: '移动会话',
+          icon: { key: MENU_ICON_KEYS.move },
           afterContent: true,
           children: snap.workspaces.map((w) => {
             const name = w.title || pathName(w.path) || w.workspaceId
@@ -3375,23 +3467,87 @@ function installSidebarSessionMenuAug(ctx, hub) {
         }]
       },
     }), 'dsm: move session menu')
-    ctx.effect(() => svc.register({
+    registerOne(() => svc.register({
       id: 'dsm.delete-session',
       target: 'session',
       order: 800,
       resolve: ({ sessionId }) => [{
         id: 'delete',
         label: '删除会话',
+        icon: { key: MENU_ICON_KEYS.delete },
         afterContent: true,
         danger: true,
         run: () => { openDeleteConfirm(String(sessionId)) },
       }],
     }), 'dsm: delete session menu')
+    // 幂等标志放在全部注册之后：中途抛错（例如旧实例还没注销导致的重复注册）
+    // 不该留下「半注册 + 已置位」的状态，那会让星标项彻底不出现。
+    dataMenusRegistered = true
+  }
+  // 数据化菜单项默认没有图标，而官方项（置顶 / 重命名 / 分叉 / 复制 / 归档）都带前置 glyph。
+  // 统一在这里一次性注册全部插件菜单图标，形状与老宿主 DOM 注入路径保持一致；
+  // 无状态组件 + 单次 slots.inject 注册，打开菜单时零额外计算。
+  const makeMenuIcon = (renderChildren, filled = false) => function DsmMenuIcon() {
+    return (
+      <svg
+        width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"
+        fill={filled ? 'currentColor' : 'none'} stroke="currentColor"
+        strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"
+      >
+        {renderChildren()}
+      </svg>
+    )
+  }
+  const DsmStarOffIcon = makeMenuIcon(() => <path d={STAR_PATH} />, false)
+  const DsmStarOnIcon = makeMenuIcon(() => <path d={STAR_PATH} />, true)
+  const DsmMarkUnreadIcon = makeMenuIcon(() => (
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none" />
+    </>
+  ))
+  const DsmMarkReadIcon = makeMenuIcon(() => (
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <path d="M9 12.2l2 2 4-4" />
+    </>
+  ))
+  const DsmMoveSessionIcon = makeMenuIcon(() => (
+    <>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      <path d="M12 11v4" />
+      <path d="M10 13l2 2 2-2" />
+    </>
+  ))
+  const DsmDeleteSessionIcon = makeMenuIcon(() => (
+    <>
+      <path d="M4 7h16" />
+      <path d="M10 11v6" />
+      <path d="M14 11v6" />
+      <path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" />
+      <path d="M9 7V4h6v3" />
+    </>
+  ))
+  const registerMenuIcons = () => {
+    // 插件头部已声明 inject: ['slots']；宿主若真没有这个 keyed slot，菜单项只是少一个
+    // 前置图标，文案与动作照常，不必也不能在注册期提前判断（inject 的回调是「声明
+    // 活时才跑」，返回值证明不了图标是否出现）。
+    try {
+      ctx.effect(() => ctx.slots.inject('contextMenu.icon', function* () {
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: MENU_ICON_KEYS.starOff }, DsmStarOffIcon)
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: MENU_ICON_KEYS.starOn }, DsmStarOnIcon)
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: MENU_ICON_KEYS.markUnread }, DsmMarkUnreadIcon)
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: MENU_ICON_KEYS.markRead }, DsmMarkReadIcon)
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: MENU_ICON_KEYS.move }, DsmMoveSessionIcon)
+        yield ctx.slots.register({ name: 'contextMenu.icon', key: MENU_ICON_KEYS.delete }, DsmDeleteSessionIcon)
+      }), 'dsm: menu icons')
+    } catch (e) { /* 无该插槽：降级为不带图标 */ }
   }
   const activateDataMenus = () => {
     const svc = contextMenuSvc()
     if (!svc || typeof svc.register !== 'function' || typeof ctx.effect !== 'function') return false
     try { registerDataMenus(svc) } catch (e) { return false }
+    registerMenuIcons()
     // 预热门控：第一次打开 ⋯ 菜单就能直接拿到工作区子菜单，不必等一次往返。
     warmMenuSnapshot()
     dsmReportMenuMode('contextMenus')
@@ -3399,6 +3555,8 @@ function installSidebarSessionMenuAug(ctx, hub) {
   }
 
   const augmentMenu = (menuEl, info) => {
+    // 老宿主（0.1.7–0.2.1）没有快照订阅：每次装菜单顺手预热，下次打开才是新状态。
+    warmMenuSnapshot()
     if (menuEl.querySelector('[' + AUG + ']')) return
     const viewport = menuEl.querySelector('[role="presentation"]') || menuEl.firstElementChild
     if (!viewport) return
@@ -3410,6 +3568,7 @@ function installSidebarSessionMenuAug(ctx, hub) {
     const ICON_MOVE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v4"/><path d="M10 13l2 2 2-2"/></svg>'
     const ICON_DEL = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/><path d="M9 7V4h6v3"/></svg>'
     const ICON_UNREAD = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>'
+    const ICON_STAR = (on) => '<svg width="16" height="16" viewBox="0 0 24 24" fill="' + (on ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + STAR_PATH + '"/></svg>'
     const mk = (label, svg, danger) => {
       const wrap = protoWrap ? protoWrap.cloneNode(false) : document.createElement('div')
       if (protoWrapCls) wrap.className = protoWrapCls
@@ -3433,9 +3592,12 @@ function installSidebarSessionMenuAug(ctx, hub) {
       wrap.appendChild(btn)
       return { wrap, btn }
     }
+    const starredNow = menuSnapshot.starred.has(String(info.id))
+    const star = mk(starMenuLabel(starredNow), ICON_STAR(starredNow), false)
     const move = mk('移动会话', ICON_MOVE, false)
     const del = mk('删除会话', ICON_DEL, true)
     const mark = mk(dsmLoadManual().has(info.id) ? '标记已读' : '标记未读', ICON_UNREAD, false)
+    if (starredNow && star.btn.firstChild) star.btn.firstChild.style.color = 'var(--dsw-alias-state-business-primary)'
     const moveCapability = dsmActionCapability('relocateSession') || dsmActionCapability('move')
     if (!moveCapability || !moveCapability.available) {
       move.btn.disabled = true
@@ -3466,10 +3628,29 @@ function installSidebarSessionMenuAug(ctx, hub) {
       dsmToggleManual(info.id)
       closeMenu()
     })
+    star.btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      e.preventDefault()
+      const id = info.id
+      // 用建这一行时的状态（文案就是照它写的）：菜单开着期间快照可能被刷新，
+      // 重读值会与用户看到的「收藏 / 取消收藏」相反。
+      const next = !starredNow
+      closeMoveSubmenu()
+      closeMenu()
+      setStarSnapshot(id, next)
+      postJSON('/archived-sessions/star/set', { sessionId: id, starred: next })
+        .then(() => toast(next ? '已收藏' : '已取消收藏'))
+        .catch((err) => {
+          setStarSnapshot(id, !next)
+          toast('收藏失败：' + String((err && err.message) || err))
+        })
+    })
     viewport.appendChild(move.wrap)
     viewport.appendChild(del.wrap)
     // 标记未读 goes to the very top of the menu (above DSH's native items).
     viewport.insertBefore(mark.wrap, viewport.firstElementChild)
+    // 收藏紧跟「标记未读」：两者都是会话级状态开关，不该沉到 footer。
+    viewport.insertBefore(star.wrap, mark.wrap.nextSibling)
     // DSH's portalled Menu clamped its position using the height it measured
     // before this shim injected rows, so the grown card can hang past the
     // viewport bottom and cover the sidebar foot. Reuse the host's own
@@ -3479,6 +3660,9 @@ function installSidebarSessionMenuAug(ctx, hub) {
 
   // 0.2.2+ 优先走官方数据注册。拿不到服务时按旧版 DOM 注入，并在服务稍后
   // 出现时切过去 —— 插件 apply 可能早于 contextMenus 注册完成。
+  // 星标文案读同一份菜单快照：DOM 路径也要预热，否则老外壳上第一次打开 ⋯ 菜单，
+  // 已收藏的会话会先显示成「收藏会话」。
+  warmMenuSnapshot()
   if (activateDataMenus()) return () => { sidebarMenuAugInstalled = false }
   dsmReportMenuMode('dom')
 
@@ -3643,6 +3827,8 @@ function installSidebarStatusDots(hub) {
   // row → { id, text, authoritative }。权威标题**后到**时回填仍由我们持有文本的
   // 行；官方（重命名等）改写文本后所有权移交，绝不覆盖 DSH Core 的实时更新。
   const titleBaselines = new WeakMap()
+  // paint 的派生缓存（墓碑集合 + 父会话子代理数），按 dsmStateVersion 失效。
+  let derivedCache = { version: -1, purged: new Set(), kids: new Map() }
   // 空分组兜底：DSH 会把「日志已不在原处」的会话重新归到「未分组」组里（删
   // 除后最明显）。我们把行隐藏了，但空组标题会留下来——所以组内没有**可能
   // 出现**的会话时，把整个分组容器一起隐藏；重新出现时自动还原。
@@ -4006,17 +4192,14 @@ function installSidebarStatusDots(hub) {
     }
     curActive = activeId
     // 每次 paint 只聚合一次：父会话 id → 子代理数（O(n)，避免每行重算）。
-    const purgedNow = dsmLoadPurged()
-    const kidsByParent = (() => {
-      const m = new Map()
-      for (const [id, info] of dsmLineage.entries()) {
-        if (info.origin !== 'subagent' || !info.parentSession) continue
-        // 已进回收站 / 已彻底删除的子代理不计数：否则删掉了徽标数字还挂着。
-        if ((dsmTrashIds && dsmTrashIds.has(id)) || purgedNow.has(id)) continue
-        m.set(info.parentSession, (m.get(info.parentSession) || 0) + 1)
-      }
-      return m
-    })()
+    // 再进一步：这两份派生集合只随权威数据变化，版本号没动就整份复用——
+    // 流式输出期间 paint 会被反复触发，而侧栏数据一个字都没变。
+    if (derivedCache.version !== dsmStateVersion) {
+      const purged = dsmLoadPurged()
+      derivedCache = { version: dsmStateVersion, purged, kids: deriveKidsByParent(dsmLineage, dsmTrashIds, purged) }
+    }
+    const purgedNow = derivedCache.purged
+    const kidsByParent = derivedCache.kids
     const rows = document.querySelectorAll('[role="treeitem"]')
     // 兜底清理：父行被 React 移除 / 复用后残留的子代理容器立刻摘掉，
     // 避免孤儿容器越堆越多。
@@ -4131,25 +4314,49 @@ function installSidebarStatusDots(hub) {
         // 收不回来了。隐藏状态不占位：标题拿全宽，悬停才让位给徽标。
         dsmClass(row, 'dsm-row-open', open)
         if (kids) {
-          const text = (open ? '▾ ' : '▸ ') + kids + ' 子代理'
+          // issue #32：pill 里只留 caret + 数字。caret 是独立元素、靠 class 旋转，
+          // 不再把 ▸/▾ 拼进文本——那样每次开合都要重写文本节点，既触发 observer
+          // 又只能瞬跳。数字与 caret 都是我们自己的子节点，取 lastElementChild
+          // 即可，不必每帧 querySelector。
           let badge = existingKids
           if (!badge) {
             badge = document.createElement('button')
             badge.type = 'button'
             badge.dataset.dsmKids = ''
             badge.className = 'dsm-kids-badge'
+            const caret = document.createElement('span')
+            caret.className = 'dsm-kids-caret'
+            caret.setAttribute('aria-hidden', 'true')
+            badge.appendChild(caret)
+            badge.appendChild(document.createElement('span'))
+            badge.lastElementChild.className = 'dsm-kids-n'
             badge.addEventListener('click', (e) => {
               e.stopPropagation(); e.preventDefault()
               dsmToggleSubs(badge)
             })
             row.appendChild(badge)
           }
+          // 结构自愈：热更新残留的旧格式徽标（纯文本「▾ 9 子代理」、没有子元素）
+          // 会让 lastElementChild 落空，数字永远写不进去。缺结构就补一次。
+          if (!badge.lastElementChild || !badge.lastElementChild.classList.contains('dsm-kids-n')) {
+            badge.textContent = ''
+            const caret = document.createElement('span')
+            caret.className = 'dsm-kids-caret'
+            caret.setAttribute('aria-hidden', 'true')
+            const num = document.createElement('span')
+            num.className = 'dsm-kids-n'
+            badge.appendChild(caret)
+            badge.appendChild(num)
+          }
           // 父会话 id 存 dataset、每次 paint 刷新：React 复用行 DOM 时旧闭包
           // 里的 id 可能已过期，点击时读 dataset 才不会切错父会话。
           if (badge.dataset.dsmParentId !== id) badge.dataset.dsmParentId = id
           // 同值赋值会替换文本节点、触发 observer——只在变化时写。
-          if (badge.textContent !== text) badge.textContent = text
-          const label = (open ? '收起' : '展开') + '该会话的 ' + kids + ' 个子代理'
+          const numEl = badge.lastElementChild
+          const text = String(kids)
+          if (numEl.textContent !== text) numEl.textContent = text
+          badge.classList.toggle('dsm-open', open)
+          const label = kidsBadgeA11y(kids, open)
           if (badge.getAttribute('aria-label') !== label) {
             badge.setAttribute('aria-label', label)
             badge.title = label
@@ -4255,19 +4462,42 @@ function installSidebarStatusDots(hub) {
   const dsmSaveSubsOpen = () => { try { localStorage.setItem(DSM_KEY_SUBS, JSON.stringify([...dsmSubsOpen])) } catch (e) {} }
   const dsmSubTrees = new Map()
   const SUB_TTL_MS = 15000
-  async function dsmFetchSubTree(pid) {
+  // issue #32：标题自愈的重取预算。预热完成钩子只在「忙→闲」跳变时触发，但
+  // lineage-tree 每次未命中又会重新入队预热——没有上限的话，一个永远取不到
+  // 标题的会话会把「重取 → 预热 → 再重取」转成死循环。用完即落终态（未命名），
+  // 收起再展开会连同缓存一起清掉，等于把重试权交回用户。
+  const dsmSubWarmTries = new Map()
+  const SUB_WARM_MAX_TRIES = 3
+  async function dsmFetchSubTree(pid, force = false) {
     const cached = dsmSubTrees.get(pid)
-    if (cached && Date.now() - cached.ts < SUB_TTL_MS) return cached
+    if (!force && cached && Date.now() - cached.ts < SUB_TTL_MS) return cached
     dsmSubTrees.set(pid, { ts: Date.now(), status: 'loading', nodes: (cached && cached.nodes) || [] })
     try {
       const r = await postJSON('/archived-sessions/lineage-tree', { sessionId: pid })
-      dsmSubTrees.set(pid, { ts: Date.now(), status: 'ready', nodes: (r && r.nodes) || [] })
+      const nodes = (r && r.nodes) || []
+      dsmSubTrees.set(pid, { ts: Date.now(), status: 'ready', nodes })
+      // 冷标题：立刻拉一次轻量 authority 路由，把 warmPending 点亮。否则要等
+      // 空闲节拍（最长 32s）才知道后台在预热，自愈整体被拖到一分钟开外。
+      if (subTreeHasColdTitle(nodes) && (dsmSubWarmTries.get(pid) || 0) < SUB_WARM_MAX_TRIES) dsmLoadTrashIds()
     } catch (e) {
       dsmSubTrees.set(pid, { ts: Date.now(), status: 'error', nodes: [], error: String((e && e.message) || e) })
     }
     if (dsmRepaintDots) dsmRepaintDots()
     return dsmSubTrees.get(pid)
   }
+  // 预热落定 = 标题已经可读，这里把仍展开着的冷子树重取一次。复用现成钩子，
+  // 不新增任何定时器或轮询；后台标签页直接跳过。
+  const dsmOffSubWarmDone = dsmOnWarmDone(() => {
+    if (typeof document !== 'undefined' && document.hidden) return
+    for (const pid of dsmSubsOpen) {
+      const rec = dsmSubTrees.get(pid)
+      if (!rec || !subTreeHasColdTitle(rec.nodes)) continue
+      const tries = dsmSubWarmTries.get(pid) || 0
+      if (tries >= SUB_WARM_MAX_TRIES) continue
+      dsmSubWarmTries.set(pid, tries + 1)
+      dsmFetchSubTree(pid, true)
+    }
+  })
   async function dsmSubAction(sid, kind) {
     try {
       await postJSON('/archived-sessions/delete', { sessionId: sid })
@@ -4304,7 +4534,7 @@ function installSidebarStatusDots(hub) {
       paintToast('侧栏适配器已停用（上游结构变化），请改从 设置 → 会话管理 查看子代理')
       return
     }
-    if (dsmSubsOpen.has(pid)) { dsmSubsOpen.delete(pid); dsmSubTrees.delete(pid) } else { dsmSubsOpen.add(pid) }
+    if (dsmSubsOpen.has(pid)) { dsmSubsOpen.delete(pid); dsmSubTrees.delete(pid); dsmSubWarmTries.delete(pid) } else { dsmSubsOpen.add(pid) }
     dsmSaveSubsOpen()
     if (dsmRepaintDots) dsmRepaintDots()
   }
@@ -4343,9 +4573,15 @@ function installSidebarStatusDots(hub) {
     // v3.6.2 #8：树里 title 为 null（未暖/失败）的子节点用侧栏权威标题回落
     // 参与签名与渲染——权威后到时签名变化，展开态就地补写，不再定格短 id。
     const effTitle = (n) => n.title || dsmAuthoritativeTitles.get(String(n.sessionId)) || ''
-    const sig = rec.status + '|' + flat.map(([n, d]) => [n.sessionId, effTitle(n), n.live ? 1 : 0, n.sizeBytes, d].join(':')).join(';')
+    // 签名要带上「预热是否在途」：它从忙转闲时冷行的呈现要从骨架换成终态，
+    // 而 nodes 本身可能一个字都没变——不进签名就永远刷不出来。
+    const warming = subTreeWarming({ warmPending: dsmWarmPending, refinePending: dsmRefinePending, status: rec.status })
+    const sig = rec.status + '|' + (warming ? 1 : 0) + '|' + flat.map(([n, d]) => [n.sessionId, effTitle(n), n.live ? 1 : 0, n.sizeBytes, d].join(':')).join(';')
     if (box.dataset.dsmSig === sig) return
     box.dataset.dsmSig = sig
+    // 入场动画只在「刚展开」这一次跑。标题预热到位后整段会重建，若每次都重放
+    // 动画，9 行会齐刷刷再闪一遍——那不是雅，是抖。
+    const entering = box.dataset.dsmEntered !== '1'
     box.textContent = ''
     if (rec.status === 'loading' && !flat.length) {
       const p = document.createElement('div'); p.className = 'dsm-sub-note'; p.textContent = '加载子代理…'; box.appendChild(p); return
@@ -4357,10 +4593,14 @@ function installSidebarStatusDots(hub) {
       const p = document.createElement('div'); p.className = 'dsm-sub-note'; p.textContent = '该会话没有子代理'; box.appendChild(p); return
     }
     const canPurgeSub = dsmActionCapability('physicalPurge', 'purge')
-    for (const [n, depth] of flat) {
+    for (const [i, [n, depth]] of flat.entries()) {
       const r = document.createElement('div')
       r.className = 'dsm-sub-row' + (n.live ? ' dsm-sub-live' : '')
       r.style.paddingLeft = String(14 + depth * 12) + 'px'
+      if (entering) {
+        r.classList.add('dsm-sub-enter')
+        r.style.animationDelay = subRowStaggerMs(i) + 'ms'
+      }
       // 整行可点：走官方 sessions.open / openSubagent 打开这个子代理会话。
       // 行内按钮自己 stopPropagation，不会误触发。
       r.title = '打开这个子代理会话'
@@ -4370,9 +4610,10 @@ function installSidebarStatusDots(hub) {
         const msg = openSubagentToast(res, n.title, 'sidebar')
         paintToast(msg.text, msg.kind)
       })
+      const lab = subRowLabel({ title: effTitle(n), sessionId: n.sessionId, warming })
       const name = document.createElement('span')
-      name.className = 'dsm-sub-name'
-      name.textContent = effTitle(n) || (String(n.sessionId).slice(0, 8) + '…')
+      name.className = 'dsm-sub-name' + (lab.kind === 'skeleton' ? ' dsm-sub-skeleton' : lab.kind === 'unnamed' ? ' dsm-sub-unnamed' : '')
+      name.textContent = lab.text
       name.title = n.sessionId
       r.appendChild(name)
       const meta = document.createElement('span')
@@ -4393,12 +4634,11 @@ function installSidebarStatusDots(hub) {
       r.appendChild(acts)
       box.appendChild(r)
     }
+    box.dataset.dsmEntered = '1'
   }
   // MutationObserver 增量驱动为主（childList + 属性 + 文本），彻底替代高频率
   // 全表定时扫描；保留一个低频兜底 tick 处理无 DOM 变化的状态迁移，且后台
   // 标签页完全不跑。回收站/墓碑集合的刷新也挂在这个兜底上（每 8 拍 ≈ 32s）。
-  let raf = 0
-  const schedulePaint = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; paint() }) }
   const FALLBACK_TICK_MS = 4000
   const tick = () => {
     if (typeof document !== 'undefined' && document.hidden) return
@@ -4425,6 +4665,7 @@ function installSidebarStatusDots(hub) {
     clearInterval(tickTimer)
     clearTimeout(coldSecondBeat)
     offSidebar()
+    dsmOffSubWarmDone()
     dsmNotifySink = null
     dsmTeardownSidebarAug()
   }
@@ -4434,15 +4675,26 @@ function installSidebarStatusDots(hub) {
 // sidebar-row plugin slot, so the adapter discovers session/workspace rows from
 // their React fiber nodes, while the actual move remains entirely host-owned.
 // The existing “移动会话” menu is also the keyboard-accessible fallback.
-// 同上：拖拽增强的观察器 / interval / document 级 pointerdown|drag* 监听器只装一份。
-let sidebarDragInstalled = false
+// 安装纪律与下面的自动滚动一致：原先这里用模块级布尔 early-return，且没有任何
+// 卸载路径。cordis 的 HMR 会重新求值整个模块（布尔归零）却保留旧的 document
+// 监听器，于是每热更一次就多一套 pointerdown/drag* 处理器和定时器——同一次拖放
+// 被处理两遍。改成全局句柄 + 世代 token：无条件摘掉上一代，cleanup 只在 token
+// 还对得上时才动手。
+const WORKSPACE_DRAG_KEY = Symbol.for('dsh.sessions-manager.workspace-drag')
 // 「当前拖的是一条会话行」——自动滚动只认这个状态。从 Finder 拖文件、拖选文本、
 // 拖图片进窗口同样会触发 dragover，那些绝不该把侧栏滚起来。
 let dsmSessionDragActive = false
 function installSidebarWorkspaceDrag(hub) {
-  if (typeof document === 'undefined') return
-  if (sidebarDragInstalled) return
-  sidebarDragInstalled = true
+  if (typeof document === 'undefined') return null
+  const previous = globalThis[WORKSPACE_DRAG_KEY]
+  if (previous && typeof previous.dispose === 'function') {
+    try { previous.dispose() } catch (e) { /* 上一代坏了也要继续装新的 */ }
+  }
+  const disposers = []
+  const on = (type, handler, capture) => {
+    document.addEventListener(type, handler, capture)
+    disposers.push(() => document.removeEventListener(type, handler, capture))
+  }
   let sessions = new Map()
   let dragging = null
   let moving = false
@@ -4503,14 +4755,14 @@ function installSidebarWorkspaceDrag(hub) {
   // 指针按下先于 dragstart 数十到数百毫秒，正好用来给「Map 里还没有的行」预热：
   // replace the 5s poll with a just-in-time fetch, so a brand-new session is
   // draggable on the first gesture without a background poll.
-  document.addEventListener('pointerdown', (event) => {
+  on('pointerdown', (event) => {
     if (moving) return
     const row = eventRow(event)
     if (!row || sessionForRow(row)) return
     maybeRefresh()
   }, true)
 
-  document.addEventListener('dragstart', (event) => {
+  on('dragstart', (event) => {
     dsmSessionDragActive = false
     if (sidebarAdapter.disabled) return
     const moveCapability = dsmActionCapability('relocateSession') || dsmActionCapability('move')
@@ -4522,7 +4774,7 @@ function installSidebarWorkspaceDrag(hub) {
     dsmSessionDragActive = true
     row.classList.add('dsm-drag-source')
   }, true)
-  document.addEventListener('dragover', (event) => {
+  on('dragover', (event) => {
     const row = eventRow(event)
     const target = row && workspaceForRow(row)
     if (!dragging || !target || moving) return
@@ -4533,7 +4785,7 @@ function installSidebarWorkspaceDrag(hub) {
     document.querySelectorAll('.dsm-drop-target').forEach((el) => { if (el !== row) el.classList.remove('dsm-drop-target') })
     row.classList.add('dsm-drop-target')
   }, true)
-  document.addEventListener('drop', async (event) => {
+  on('drop', async (event) => {
     const row = eventRow(event)
     const item = dragging
     const target = row && workspaceForRow(row)
@@ -4575,20 +4827,14 @@ function installSidebarWorkspaceDrag(hub) {
       decorateRows()
     }
   }, true)
-  document.addEventListener('dragend', () => {
+  on('dragend', () => {
     dragging = null
     dsmSessionDragActive = false
     clearVisuals()
   }, true)
 
-  let decorateTimer = null
-  const scheduleDecorate = () => {
-    if (decorateTimer) return
-    decorateTimer = requestAnimationFrame(() => { decorateTimer = null; decorateRows() })
-  }
   refresh()
-  // fork：只在会话树变化时重新装饰（共享 hub），不再观察整页。
-  hub.on('sidebar', decorateRows)
+  const offSidebar = hub.on('sidebar', decorateRows)
   // 原先这里每 5s 无脑全表刷新一次。该接口在 host 侧要遍历全部会话，
   // 大库（issue #1: 49 会话 / 14 万帧）上每次都是一次重活，页面挂着就一直占宿主 CPU，
   // 连累 session.history 之类 RPC 超时。拖拽元数据根本不需要 5s 精度：
@@ -4602,17 +4848,30 @@ function installSidebarWorkspaceDrag(hub) {
     return refresh()
   }
   const REFRESH_MS = 60000
-  setInterval(() => {
+  const refreshTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.hidden) return
     if (Date.now() - lastRefreshAt < REFRESH_MS) return
     maybeRefresh()
   }, REFRESH_MS)
-  if (typeof document !== 'undefined' && document.addEventListener) {
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) return
-      if (Date.now() - lastRefreshAt < 30000) return
-      maybeRefresh()
-    })
+  on('visibilitychange', () => {
+    if (document.hidden) return
+    if (Date.now() - lastRefreshAt < 30000) return
+    maybeRefresh()
+  })
+  const handle = {
+    dispose: () => {
+      clearInterval(refreshTimer)
+      offSidebar()
+      for (const off of disposers) { try { off() } catch (e) { /* 逐个摘，坏一个不影响其余 */ } }
+      dsmSessionDragActive = false
+    },
+  }
+  globalThis[WORKSPACE_DRAG_KEY] = handle
+  return () => {
+    // HMR：旧 cleanup 晚于新 apply，token 对不上说明这一代已被接管，别摘新的。
+    if (globalThis[WORKSPACE_DRAG_KEY] !== handle) return
+    delete globalThis[WORKSPACE_DRAG_KEY]
+    handle.dispose()
   }
 }
 
@@ -4770,7 +5029,8 @@ function installDomShims(ctx, hub) {
   // 订阅与全部注入 DOM 一并回收（否则泄漏到页面关闭）。
   const disposeSidebarDots = installSidebarStatusDots(hub)
   if (disposeSidebarDots) ctx.effect(() => disposeSidebarDots)
-  installSidebarWorkspaceDrag(hub)
+  const disposeWorkspaceDrag = installSidebarWorkspaceDrag(hub)
+  if (disposeWorkspaceDrag) ctx.effect(() => disposeWorkspaceDrag)
   // 拖拽自动滚动只挂原生 drag 监听，插件停用 / HMR 时靠返回的 disposer 摘干净。
   // 不能写成 `ctx.effect(() => () => globalThis[key].dispose())`：HMR 时旧 cleanup
   // 晚于新 apply 执行，按全局键摘除会连新一代的监听器一起摘掉（即 install 那段
