@@ -1,7 +1,7 @@
 {
   "name": "@forever-lwy/dsh-sessions-manager",
-  "description": "（forever-lwy fork：共享侧栏观察器、即时会话同步）DSH 会话管理：回收站、跨工作区移动、血缘、空白清理；同步上游 3.8.1 的原生菜单、冷标题缓存与工作区筛选。",
-  "version": "3.8.102",
+  "description": "DSH 会话管理：回收站、跨工作区移动、子代理血缘与星标。基于上游 3.9.2，保留共享侧栏观察器、即时刷新与同路径会话认领。",
+  "version": "3.9.201",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -43,21 +43,21 @@
     "check": "node --check src/index.js && node --check src/trash-resume.js && node --check src/client/session-sync.js"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-api-session-controller": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-locale": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-store": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-session-persistence-jsonl": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-session-query": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-workspace": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-api-session-controller": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-client-locale": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-client-store": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session-query": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-workspace": "0.2.2-rc.5",
     "esbuild": "^0.25.0",
     "immer": "10.1.1",
     "zustand": "4.5.7",
     "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-client-ui-layout": "0.2.2-rc.3"
+    "@deepseek-ai/dsh-client-ui-layout": "0.2.2-rc.5"
   },
   "dsh": {
     "bundle": {

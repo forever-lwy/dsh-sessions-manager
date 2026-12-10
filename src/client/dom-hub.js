@@ -18,6 +18,8 @@
  *   'sidebar' – the session tree changed or was (re)mounted
  */
 
+import { sidebarWatchNeedsRebind } from './logic.js'
+
 const SIDEBAR_ATTRS = ['data-state', 'aria-selected', 'class', 'style']
 const TREE_SELECTOR = '[role="tree"]'
 const TREE_CONTENT = '[data-row-key^="session:"],[data-row-key^="workspace:"]'
@@ -41,7 +43,7 @@ export function createDomHub(options = {}) {
     for (const el of list) if (el === node || el.contains(node)) return true
     return false
   }
-  const treesConnected = () => trees.length > 0 && trees.every((t) => t.isConnected)
+  const treesConnected = () => trees.length > 0 && trees.every((tree) => !sidebarWatchNeedsRebind(tree, doc.body))
 
   const treeObserver = new Observer(() => {
     pending.sidebar = true
