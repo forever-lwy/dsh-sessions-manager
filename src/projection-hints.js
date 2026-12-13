@@ -1,4 +1,4 @@
-// 官方持久投影缓存（`ctx.sessionProjectionCache`）的读取助手 —— 3.8.1 底座换轨。
+// 官方持久投影缓存。0.3 由 sessionProjections 提供，0.2 由 sessionProjectionCache 提供。
 //
 // 背景：0.2.2-rc.3 起 dsh-base 默认挂载 `dsh-session-projection-cache`
 // （`writeEveryEvents: 200` / `writeIntervalMs: 5000`；rc.4 / rc.5 复核仍挂在
@@ -47,18 +47,24 @@ const FALLBACK_KEYS = Object.freeze(['title', 'sessionListMetadata'])
 /**
  * 读一条会话的冷提示（同步、零 I/O）。
  *
- * 先用 `cachedSnapshot(header, summaryKeys())`：这是当前格式代的完整视图；
- * 拿不到时退 `cachedPredecessorTitle(header)`——格式代际（v3→v4）之间缓存里
- * 只剩前代标题，官方也承认它是「可能过期但绝不超前的真实事实」。
+ * 新接口只请求标题和空会话标记。当前格式无缓存时，前代数据只取标题。
  *
  * @param {object|undefined|null} cache `ctx.sessionProjectionCache`
- * @param {object|undefined|null} registry `ctx.sessionProjections`（取其 summaryKeys）
+ * @param {object|undefined|null} registry `ctx.sessionProjections`
  * @param {object|undefined|null} header list 快照里的 SessionHeader
  * @returns {{title: string|null, blank: boolean|null, fromPredecessor: boolean}|null}
  */
 export function readCachedHints(cache, registry, header) {
-  if (!cache || typeof cache !== 'object' || typeof cache.cachedSnapshot !== 'function') return null
   if (!header || typeof header !== 'object') return null
+  if (typeof registry?.getProjectionsFromCache === 'function') {
+    try {
+      const current = registry.getProjectionsFromCache(header, FALLBACK_KEYS)
+      if (current) return hintsFromValues(current.values)
+      const previous = registry.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true })
+      return hintsFromValues({ title: previous?.values?.title }, { fromPredecessor: true })
+    } catch { return null }
+  }
+  if (typeof cache?.cachedSnapshot !== 'function') return null
   // 键选择只用官方自己给出的 summary 集合：它随注册/注销变化，不能在这里缓存
   // 常量（拿到未注册的键无害，但拿不到新注册的键就会白丢一次命中）。
   let keys

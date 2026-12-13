@@ -31,7 +31,7 @@ import { detectCapabilities, requireCapability } from './compat/capabilities.js'
 import { pathOwnsSession } from './path-guard.js'
 import { purgeSessionArtifacts, moveSessionToCwd } from './handle-era-ops.js'
 import { classifyLineage, emptyScanCandidate, isEmptyEventTypes, subagentDescendantsOf, EMPTY_DECODE_LIMIT } from './lineage.js'
-import { cachedTitleOf, readCachedHints } from './projection-hints.js'
+import { readCachedHints } from './projection-hints.js'
 
 // 构建指纹：build.mjs 以 define 在编译期注入；直接以源码运行（测试）时为 'dev'。
 // 用途：capabilities 带出 buildStamp，一眼判断「运行中的 host 是不是这份构建」——
@@ -234,6 +234,20 @@ export function apply(ctx) {
     return result
   }
 
+  // 0.3 移除了 cachedSnapshot。getProjections 首读可能同步折叠整本日志，
+  // 所以只接收已发布的标题，未命中沿用后台预热。按 Session 实例隔离同 id 的重开。
+  let liveTitles = new WeakMap()
+  ctx.inject?.(['sessionProjections'], ({ sessionProjections }) => {
+    if (typeof sessionProjections.cachedSnapshot === 'function' || typeof sessionProjections.onChanged !== 'function') return
+    const stop = sessionProjections.onChanged((session, key, value) => {
+      if (key !== 'title') return
+      liveTitles.set(session, value)
+      // 改名事件可能先于日志指纹更新，避免下一次列表请求仍命中旧标题。
+      metaCache.invalidate(session.id)
+    })
+    return () => { stop(); liveTitles = new WeakMap() }
+  })
+
   // —— 0.2.0+ 官方 title 投影快路径（2026-09-29 审计 P2）————————————————
   // dsh-session-title（0.2.0 起 dsh-base 默认组合挂载）把标题折叠官方化为
   // O(1) 投影（key='title'，state 为 string|null），注册表对已 materialize 的
@@ -249,12 +263,12 @@ export function apply(ctx) {
   //      「会话真的无标题」（empty 三态纪律，v3.7.0 T1）。
   function projectionTitleOf(liveStore, id) {
     try {
-      const reg = ctx.get('sessionProjections')
-      if (!reg || typeof reg.cachedSnapshot !== 'function') return null
       const session = liveStore && liveStore.get && liveStore.get(id)
       if (!session) return null
-      const snap = reg.cachedSnapshot(session, ['title'])
-      const title = snap && snap.values ? snap.values.title : null
+      const reg = ctx.get('sessionProjections')
+      const title = typeof reg?.cachedSnapshot === 'function'
+        ? reg.cachedSnapshot(session, ['title'])?.values?.title
+        : liveTitles.get(session)
       return typeof title === 'string' && title.length > 0 ? title : null
     } catch (e) { return null }
   }
@@ -262,8 +276,8 @@ export function apply(ctx) {
   // —— 0.2.2+ 官方持久投影缓存（3.8.1 底座换轨）——————————————————————————
   // 上面的 projectionTitleOf 只覆盖**已实例化**的 live 会话；历史会话（冷会话）
   // 以前只能等 readTitleSnapshots 把整本日志解码（issue #8）。0.2.2-rc.3 起默认
-  // 挂载的 sessionProjectionCache 补上了这一层：cachedSnapshot(header, keys)
-  // 只读 header、零 I/O，冷会话也能直接拿到标题与 sessionListMetadata.blank。
+  // 持久缓存只读 header，冷会话也能直接拿到标题与 sessionListMetadata.blank。
+  // 0.3 由注册表读取，不再需要旧的 sessionProjectionCache 服务。
   //
   // 红线：
   //   1. 服务不存在（0.1.7 / 0.2.0 早期）→ null，行为与 3.8.0 完全一致；
@@ -271,11 +285,15 @@ export function apply(ctx) {
   //   3. blank 只做单向预筛（见 projection-hints.js 的说明）。
   function cachedHintsOf(header) {
     if (!header || typeof header !== 'object') return null
-    try { return readCachedHints(ctx.get('sessionProjectionCache'), ctx.get('sessionProjections'), header) } catch (e) { return null }
+    try {
+      const registry = ctx.get('sessionProjections')
+      const cache = typeof registry?.getProjectionsFromCache === 'function' ? undefined : ctx.get('sessionProjectionCache')
+      return readCachedHints(cache, registry, header)
+    } catch (e) { return null }
   }
 
   function cachedTitleOfHeader(header) {
-    try { return cachedTitleOf(ctx.get('sessionProjectionCache'), ctx.get('sessionProjections'), header) } catch (e) { return null }
+    return cachedHintsOf(header)?.title ?? null
   }
 
   // 持久缓存只服务**冷会话**：live 会话的标题以注册表投影为准（上游也这么分：
@@ -1755,8 +1773,8 @@ export function apply(ctx) {
     ]))
     const { cached, missing } = metaCache.partition(visibleIds, statsById)
     // 命中顺序（3.8.1 换轨后）：零 I/O 的官方投影排在磁盘索引之前。
-    //   ① live 会话：注册表 cachedSnapshot（内存 cell，最新）
-    //   ② 冷会话：官方持久投影缓存 cachedSnapshot / cachedPredecessorTitle
+    //   ① live 会话：已发布的标题或旧版注册表缓存
+    //   ② 冷会话：官方持久投影缓存，含跨格式版本的标题
     //   ③ 本地持久标题索引（磁盘，await——只在①②都没命中时才付这个成本）
     //   ④ 后台预热（整本解码，只兜最后一批）
     // ①② 都是同步的，且命中即从「需要补齐」里摘掉：大库冷启动不再把每条历史

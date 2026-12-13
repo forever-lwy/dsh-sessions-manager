@@ -24,7 +24,7 @@ const TITLE_FROM_PROJECTION = '投影标题'
 const TITLE_FROM_CACHE = '持久缓存标题'
 const TITLE_FROM_PREDECESSOR = '前代标题'
 
-async function boot({ withProjection, withCache = false }) {
+async function boot({ withProjection, withCache = false, registry }) {
   const root = await mkdtemp(join(tmpdir(), 'dsm-fastpath-'))
   process.env.DSH_SESSIONS_MANAGER_TRASH_DIR = join(root, 'trash')
   process.env.DSH_SESSIONS_MANAGER_PENDING_DIR = join(root, 'pending')
@@ -58,6 +58,9 @@ async function boot({ withProjection, withCache = false }) {
   const warmCalls = []
   const routes = new Map()
   const ctx = {
+    inject: (keys, start) => {
+      if (registry && keys.includes('sessionProjections')) start({ sessionProjections: registry })
+    },
     workspaceRegistry: {
       list: () => [{ id: 'ws-a', path: '/ws-a', title: 'WS A', sessionIds: [], detachSession: async () => {} }],
       state: { archivedSessionIds: [] },
@@ -78,6 +81,7 @@ async function boot({ withProjection, withCache = false }) {
     webServer: { register: (route) => { routes.set(route.path, route.handler); return () => {} } },
     get: (name) => {
       if (name === 'sessions') return sessions
+      if (name === 'sessionProjections' && registry) return registry
       if (name === 'sessionProjections' && withProjection) {
         return {
           cachedSnapshot: (session, keys) => {
@@ -116,8 +120,39 @@ async function boot({ withProjection, withCache = false }) {
     return { status, body: JSON.parse(text) }
   }
   const cleanup = async () => { await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }) }
-  return { call, warmCalls, cleanup }
+  return { call, warmCalls, cleanup, liveSessions }
 }
+
+test('0.3 reads cold cache and published live titles without folding live logs', async () => {
+  let publish
+  const readKeys = []
+  const h = await boot({ registry: {
+    onChanged(fn) { publish = fn; return () => {} },
+    getProjections() { readKeys.push('unexpected live fold') },
+    getProjectionsFromCache(header, keys, options) {
+      readKeys.push([header.id, keys, options])
+      if (header.id === 'fp-cold') return { values: { title: TITLE_FROM_CACHE } }
+      if (header.id === 'fp-old' && options?.acceptLowerFormatVersion) return { values: { title: TITLE_FROM_PREDECESSOR } }
+    },
+  } })
+  try {
+    const live = h.liveSessions.get('fp-hit')
+    publish(live, 'title', TITLE_FROM_PROJECTION)
+    publish({ id: live.id }, 'title', 'another incarnation')
+    publish(live, 'sessionListMetadata', { blank: false })
+    const result = await h.call('/archived-sessions/sessions')
+    const titles = new Map(result.body.items.map(item => [item.sessionId, item.title]))
+    assert.equal(titles.get('fp-hit'), TITLE_FROM_PROJECTION)
+    assert.equal(titles.get('fp-cold'), TITLE_FROM_CACHE)
+    assert.equal(titles.get('fp-old'), TITLE_FROM_PREDECESSOR)
+    assert.equal(titles.get('fp-miss'), null)
+    publish(live, 'title', '改名后')
+    const next = await h.call('/archived-sessions/sessions')
+    assert.equal(next.body.items.find(item => item.sessionId === live.id).title, '改名后')
+    assert.ok(!readKeys.includes('unexpected live fold'))
+    assert.ok(!readKeys.some(([id]) => id === live.id))
+  } finally { await h.cleanup() }
+})
 
 // 预热是延迟定时器驱动（v3.6.2 冷启动 1.5s 二拍），轮询等待而非固定 sleep。
 async function waitForWarm(warmCalls, timeoutMs = 4000) {

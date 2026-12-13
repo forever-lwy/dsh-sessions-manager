@@ -95,3 +95,19 @@ test('cachedTitleOf returns only a usable title string', () => {
   assert.equal(cachedTitleOf({ cachedSnapshot: () => ({ asOfSeq: 4, values: { title: '' } }) }, null, HEADER), null)
   assert.equal(cachedTitleOf(null, null, HEADER), null)
 })
+
+test('0.3 predecessor lookup accepts only the title, never old blank metadata', () => {
+  const calls = []
+  const registry = {
+    getProjectionsFromCache(header, keys, options) {
+      calls.push([header, keys, options])
+      if (options?.acceptLowerFormatVersion) return { values: { title: 'older', sessionListMetadata: { blank: false } } }
+    },
+  }
+  assert.deepEqual(readCachedHints(null, registry, HEADER), { title: 'older', blank: null, fromPredecessor: true })
+  assert.deepEqual(calls, [
+    [HEADER, ['title', 'sessionListMetadata'], undefined],
+    [HEADER, ['title'], { acceptLowerFormatVersion: true }],
+  ])
+  assert.equal(readCachedHints(null, { getProjectionsFromCache() { throw new Error('not ready') } }, HEADER), null)
+})
