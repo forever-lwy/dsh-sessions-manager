@@ -1,7 +1,7 @@
 {
   "name": "@forever-lwy/dsh-sessions-manager",
   "description": "DSH 会话管理：回收站、跨工作区移动、子代理血缘与星标。基于上游 3.9.2，保留共享侧栏观察器、即时刷新与同路径会话认领。",
-  "version": "3.9.201",
+  "version": "3.9.202",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -86,7 +86,7 @@
     "@deepseek-ai/dsh-session-query": ">=0.2.2-rc.3",
     "@deepseek-ai/dsh-storage-domain": ">=0.2.2-rc.3",
     "@deepseek-ai/dsh-workspace": ">=0.2.2-rc.3",
-    "react": "^18.2.0",
+    "react": "^18.2.0 || ^19.3.1",
     "@deepseek-ai/dsh-client-ui-layout": ">=0.2.2-rc.3"
   },
   "allowScripts": {

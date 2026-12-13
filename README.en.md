@@ -1,4 +1,4 @@
-> forever-lwy fork: `@forever-lwy/dsh-sessions-manager` 3.9.201, based on upstream 3.9.2. Keeps the shared DOM hub, event-driven catalog refresh, user-message trash restoration, and race-free workspace membership sync + online same-path session reclaim. Install `github:forever-lwy/dsh-sessions-manager`; source on `master`, prebuilt packages on `release`.
+> forever-lwy fork: `@forever-lwy/dsh-sessions-manager` 3.9.202, based on upstream 3.9.2. Reads live title updates and persisted projection hints on DSH 0.3 and retains the DSH 0.2 cache path. Keeps the shared DOM hub, event-driven catalog refresh, user-message trash restoration, and race-free workspace membership sync + online same-path session reclaim. Install `github:forever-lwy/dsh-sessions-manager`; source on `master`, prebuilt packages on `release`.
 
 # dsh-sessions-manager
 

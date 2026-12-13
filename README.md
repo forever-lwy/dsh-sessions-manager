@@ -1,5 +1,6 @@
-> **这是 [TOBYCAI/dsh-sessions-manager](https://github.com/TOBYCAI/dsh-sessions-manager) 的 fork**，包名为 `@forever-lwy/dsh-sessions-manager`，安装来源为 `github:forever-lwy/dsh-sessions-manager`（默认分支 `release` 存放预构建版本）。版本号为上游 `x.y.(patch×100+N)`，本版 3.9.201 基于上游 3.9.2。与上游的差异：
+> **这是 [TOBYCAI/dsh-sessions-manager](https://github.com/TOBYCAI/dsh-sessions-manager) 的 fork**，包名为 `@forever-lwy/dsh-sessions-manager`，安装来源为 `github:forever-lwy/dsh-sessions-manager`（默认分支 `release` 存放预构建版本）。版本号为上游 `x.y.(patch×100+N)`，本版 3.9.202 基于上游 3.9.2。与上游的差异：
 >
+> - 3.9.202 兼容 DSH 0.3 的会话投影。侧栏接收实时标题，读取历史会话时只查询标题和空会话标记，保留 0.2 的缓存读取路径。
 > - 3.9.201 合入侧栏星标与菜单图标、子代理冷标题补齐和拖拽卸载清理，在 DSH 0.2.2-rc.5 上验证。
 > - 3.8.102 移除运行时高危的全量 `replaceHeaderIndex` 调用，改为单条同步会话索引，消除并发 `WorkspaceEntity.mutate()` 导致会话从 `workspace.json` 脱组的竞态；面板、筛选、拖拽与右键菜单的工作区归属统一对齐官方 `sessionIds` 显式账本，并支持同路径脱组会话免重启在线一键认领归位。
 > - 3.8.101 同步上游 3.8.1，包含原生菜单、投影缓存及工作区筛选；针对 DSH `0.2.2-rc.3` 构建并测试，保留会话回收站、移动和未读管理。
